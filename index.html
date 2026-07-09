@@ -51,7 +51,7 @@
   .country-row .field-hint { margin-top: 0.3rem; }
 
   .mode-toggle { display: flex; gap: 0.35rem; margin-bottom: 1rem; flex-wrap: wrap; }
-  .mode-toggle button { flex: 1 1 auto; min-width: 30%; padding: 0.5rem 0.4rem; font-size: 0.64rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); }
+  .mode-toggle button { flex: 1 1 auto; min-width: 30%; padding: 0.5rem 0.4rem; font-size: 0.66rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); }
   .mode-toggle button[data-active="true"] { background: var(--ink); color: var(--paper); }
   .field { margin-bottom: 0.9rem; }
   .field label { display: block; font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.3rem; }
@@ -92,6 +92,7 @@
   .entry__posted { color: var(--accent-green); }
   .entry__title { font-weight: bold; font-size: 1rem; line-height: 1.4; margin: 0 0 0.45rem; }
   .entry__title a { color: var(--ink); text-decoration: none; }
+  .entry__title span.no-thread { color: var(--muted); font-style: italic; }
   .entry__footer { margin-top: 0.5rem; font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }
   .entry__footer a { color: var(--accent); }
   .entry__body { font-size: 0.88rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
@@ -149,47 +150,16 @@
       <option value="au">Australia</option>
     </select>
     <p class="field-hint">
-      Scopes Web results to that country and swaps in that country's Craigslist
-      cities. Reddit search has no reliable country filter, so it's unaffected.
+      Scopes Web/Craigslist/discovery results to that country. Reddit search
+      has no reliable country filter, so it's unaffected.
     </p>
   </div>
 
   <div class="mode-toggle">
-    <button data-mode="subreddit" data-active="false">Subreddit</button>
     <button data-mode="search" data-active="true">Reddit Search</button>
     <button data-mode="craigslist" data-active="false">Craigslist</button>
     <button data-mode="web" data-active="false">Web</button>
     <button data-mode="combined" data-active="false">All Sources</button>
-  </div>
-
-  <!-- SUBREDDIT -->
-  <div id="subredditFields" style="display:none">
-    <div class="field">
-      <label for="subInput">Subreddit</label>
-      <input id="subInput" value="webdev" />
-    </div>
-    <div class="row2">
-      <div class="field">
-        <label for="subSort">Sort</label>
-        <select id="subSort">
-          <option value="hot">hot</option>
-          <option value="new">new</option>
-          <option value="top">top</option>
-          <option value="rising">rising</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="subTime">Time range</label>
-        <select id="subTime">
-          <option value="">any time</option>
-          <option value="hour">past hour</option>
-          <option value="day">past 24h</option>
-          <option value="week">past week</option>
-          <option value="month">past month</option>
-          <option value="year">past year</option>
-        </select>
-      </div>
-    </div>
   </div>
 
   <!-- REDDIT SEARCH -->
@@ -222,21 +192,21 @@
       </div>
     </div>
 
-    <button class="advanced-toggle" id="advancedToggle" type="button">Advanced filters ▾</button>
-    <div class="advanced-fields" id="advancedFields">
+    <button class="advanced-toggle" id="searchAdvToggle" type="button">Advanced filters ▾</button>
+    <div class="advanced-fields" id="searchAdvFields">
       <div class="field">
-        <label for="mustField">Must include (AND) — comma separated</label>
-        <input id="mustField" placeholder="e.g. remote, participants" />
+        <label for="searchMust">Must include (AND) — comma separated</label>
+        <input id="searchMust" placeholder="e.g. remote, participants" />
       </div>
       <div class="field">
-        <label for="orField">Any of these (OR) — comma separated</label>
-        <input id="orField" placeholder="e.g. survey, study, focus group" />
+        <label for="searchOr">Any of these (OR) — comma separated</label>
+        <input id="searchOr" placeholder="e.g. survey, study, focus group" />
       </div>
       <div class="field">
-        <label for="ignoreField">Ignore (exclude) — comma separated</label>
-        <input id="ignoreField" placeholder="e.g. paid, giveaway" />
+        <label for="searchIgnore">Ignore (exclude) — comma separated</label>
+        <input id="searchIgnore" placeholder="e.g. paid, giveaway" />
       </div>
-      <p class="field-hint">Compiled into Reddit's search syntax: (a OR b) AND c -d</p>
+      <p class="field-hint">Compiled into search syntax: (a OR b) AND c -d</p>
     </div>
   </div>
 
@@ -252,15 +222,44 @@
         <input id="clCity" placeholder="e.g. newyork,sfbay,losangeles" value="newyork" />
       </div>
       <div class="field">
-        <label for="clCategory">Category code(s)</label>
-        <input id="clCategory" placeholder="etc,ggg" value="etc,ggg" />
+        <label for="clCategory">Extra keywords (optional)</label>
+        <input id="clCategory" placeholder="e.g. paid, gigs, jobs" />
       </div>
     </div>
+    <div class="field">
+      <label for="clTime">Time range</label>
+      <select id="clTime">
+        <option value="">any time</option>
+        <option value="hour">past hour</option>
+        <option value="day">past 24h</option>
+        <option value="week">past week</option>
+        <option value="month">past month</option>
+      </select>
+    </div>
+
+    <button class="advanced-toggle" id="clAdvToggle" type="button">Advanced filters ▾</button>
+    <div class="advanced-fields" id="clAdvFields">
+      <div class="field">
+        <label for="clMust">Must include (AND) — comma separated</label>
+        <input id="clMust" />
+      </div>
+      <div class="field">
+        <label for="clOr">Any of these (OR) — comma separated</label>
+        <input id="clOr" />
+      </div>
+      <div class="field">
+        <label for="clIgnore">Ignore (exclude) — comma separated</label>
+        <input id="clIgnore" />
+      </div>
+    </div>
+
     <p class="field-hint">
-      "etc" (Jobs → Et Cetera) and "ggg" (Gigs) are the two sections research
-      studies/focus groups are most commonly posted under. Comma-separate
-      multiple cities or categories to search them all in one go. Changing
-      the Country above will refill the city list for you.
+      Rebuilt to search Craigslist through Google/Serper instead of
+      requesting craigslist.org directly — Craigslist blocks/drops
+      connections from cloud servers the same way Reddit did, so this
+      routes around that instead of hitting it head-on. Comma-separate
+      multiple cities to search them all at once. Changing the Country
+      above will refill the city list for you.
     </p>
   </div>
 
@@ -292,6 +291,33 @@
       <label for="webCustomSite">Custom domain</label>
       <input id="webCustomSite" placeholder="e.g. reddit.com" />
     </div>
+    <div class="field">
+      <label for="webTime">Time range</label>
+      <select id="webTime">
+        <option value="">any time</option>
+        <option value="hour">past hour</option>
+        <option value="day">past 24h</option>
+        <option value="week">past week</option>
+        <option value="month">past month</option>
+        <option value="year">past year</option>
+      </select>
+    </div>
+
+    <button class="advanced-toggle" id="webAdvToggle" type="button">Advanced filters ▾</button>
+    <div class="advanced-fields" id="webAdvFields">
+      <div class="field">
+        <label for="webMust">Must include (AND) — comma separated</label>
+        <input id="webMust" />
+      </div>
+      <div class="field">
+        <label for="webOr">Any of these (OR) — comma separated</label>
+        <input id="webOr" />
+      </div>
+      <div class="field">
+        <label for="webIgnore">Ignore (exclude) — comma separated</label>
+        <input id="webIgnore" />
+      </div>
+    </div>
   </div>
 
   <!-- ALL SOURCES (COMBINED) -->
@@ -305,12 +331,39 @@
       <label><input type="checkbox" id="combCraigslist" checked /> Craigslist</label>
       <label><input type="checkbox" id="combWeb" checked /> Web</label>
     </div>
+    <div class="checkbox-row">
+      <label><input type="checkbox" id="combX" /> X (discovery)</label>
+      <label><input type="checkbox" id="combLinkedin" /> LinkedIn (discovery)</label>
+      <label><input type="checkbox" id="combFacebook" /> Facebook (discovery)</label>
+    </div>
+
+    <button class="advanced-toggle" id="combAdvToggle" type="button">Advanced filters ▾</button>
+    <div class="advanced-fields" id="combAdvFields">
+      <div class="field">
+        <label for="combMust">Must include (AND) — comma separated</label>
+        <input id="combMust" />
+      </div>
+      <div class="field">
+        <label for="combOr">Any of these (OR) — comma separated</label>
+        <input id="combOr" />
+      </div>
+      <div class="field">
+        <label for="combIgnore">Ignore (exclude) — comma separated</label>
+        <input id="combIgnore" />
+      </div>
+      <p class="field-hint">Applied to every checked source's query.</p>
+    </div>
+
     <p class="field-hint">
       One query, searched across all checked sources at once, grouped by
       source below. Reddit results here are summary-only (no inline thread
       expand) — switch to Reddit Search mode to open a thread. Craigslist
-      uses the city/category set in the Craigslist tab; Web uses the scope
-      set in the Web tab.
+      uses the city/keywords set in the Craigslist tab; Web uses the scope
+      set in the Web tab. X/LinkedIn/Facebook "discovery" means publicly
+      indexed posts found via Google/Serper search (same mechanism as Web) —
+      not a login-based fetch — so only whatever's already publicly indexed
+      shows up here; use the launcher buttons below for live, logged-in
+      browsing on those platforms.
     </p>
   </div>
 
@@ -338,11 +391,10 @@
   <p class="launcher__note">
     These four aren't fetched into the app — X, LinkedIn, and Facebook require
     a logged-in session for most content, and scraping that is a much bigger
-    ToS/legal step up from Reddit's public pages (see earlier notes). Instead,
-    these buttons open each platform's own real search page in your browser
-    with your current query already filled in. Discord has no public
-    full-text search — this opens its public server directory search instead,
-    useful for finding study/research communities.
+    ToS/legal step up from Reddit's public pages. Instead, these buttons open
+    each platform's own real search page in your browser with your current
+    query already filled in. Discord has no public full-text search — this
+    opens its public server directory search instead.
   </p>
 </div>
 
@@ -381,38 +433,53 @@
     saveSettings: document.getElementById("saveSettings"),
     countrySelect: document.getElementById("countrySelect"),
 
-    subredditFields: document.getElementById("subredditFields"),
     searchFields: document.getElementById("searchFields"),
     craigslistFields: document.getElementById("craigslistFields"),
     webFields: document.getElementById("webFields"),
     combinedFields: document.getElementById("combinedFields"),
 
-    subInput: document.getElementById("subInput"),
-    subSort: document.getElementById("subSort"),
-    subTime: document.getElementById("subTime"),
-
     queryInput: document.getElementById("queryInput"),
     searchSort: document.getElementById("searchSort"),
     searchTime: document.getElementById("searchTime"),
-    advancedToggle: document.getElementById("advancedToggle"),
-    advancedFields: document.getElementById("advancedFields"),
-    mustField: document.getElementById("mustField"),
-    orField: document.getElementById("orField"),
-    ignoreField: document.getElementById("ignoreField"),
+    searchAdvToggle: document.getElementById("searchAdvToggle"),
+    searchAdvFields: document.getElementById("searchAdvFields"),
+    searchMust: document.getElementById("searchMust"),
+    searchOr: document.getElementById("searchOr"),
+    searchIgnore: document.getElementById("searchIgnore"),
 
     clQuery: document.getElementById("clQuery"),
     clCity: document.getElementById("clCity"),
     clCategory: document.getElementById("clCategory"),
+    clTime: document.getElementById("clTime"),
+    clAdvToggle: document.getElementById("clAdvToggle"),
+    clAdvFields: document.getElementById("clAdvFields"),
+    clMust: document.getElementById("clMust"),
+    clOr: document.getElementById("clOr"),
+    clIgnore: document.getElementById("clIgnore"),
 
     webQuery: document.getElementById("webQuery"),
     webSitePreset: document.getElementById("webSitePreset"),
     webCustomSiteField: document.getElementById("webCustomSiteField"),
     webCustomSite: document.getElementById("webCustomSite"),
+    webTime: document.getElementById("webTime"),
+    webAdvToggle: document.getElementById("webAdvToggle"),
+    webAdvFields: document.getElementById("webAdvFields"),
+    webMust: document.getElementById("webMust"),
+    webOr: document.getElementById("webOr"),
+    webIgnore: document.getElementById("webIgnore"),
 
     combQuery: document.getElementById("combQuery"),
     combReddit: document.getElementById("combReddit"),
     combCraigslist: document.getElementById("combCraigslist"),
     combWeb: document.getElementById("combWeb"),
+    combX: document.getElementById("combX"),
+    combLinkedin: document.getElementById("combLinkedin"),
+    combFacebook: document.getElementById("combFacebook"),
+    combAdvToggle: document.getElementById("combAdvToggle"),
+    combAdvFields: document.getElementById("combAdvFields"),
+    combMust: document.getElementById("combMust"),
+    combOr: document.getElementById("combOr"),
+    combIgnore: document.getElementById("combIgnore"),
 
     limitInput: document.getElementById("limitInput"),
     fetchBtn: document.getElementById("fetchBtn"),
@@ -420,7 +487,7 @@
     results: document.getElementById("results"),
   };
 
-  var allFieldGroups = [els.subredditFields, els.searchFields, els.craigslistFields, els.webFields, els.combinedFields];
+  var allFieldGroups = [els.searchFields, els.craigslistFields, els.webFields, els.combinedFields];
 
   // ---- settings persistence -------------------------------------------
   els.apiBase.value = localStorage.getItem("signalLogApiBase") || "";
@@ -450,7 +517,6 @@
         b.setAttribute("data-active", b === btn ? "true" : "false");
       });
       allFieldGroups.forEach(function (g) { g.style.display = "none"; });
-      if (mode === "subreddit") els.subredditFields.style.display = "block";
       if (mode === "search") els.searchFields.style.display = "block";
       if (mode === "craigslist") els.craigslistFields.style.display = "block";
       if (mode === "web") els.webFields.style.display = "block";
@@ -458,11 +524,17 @@
     });
   });
 
-  els.advancedToggle.addEventListener("click", function () {
-    els.advancedFields.classList.toggle("open");
-    els.advancedToggle.textContent = els.advancedFields.classList.contains("open")
-      ? "Advanced filters ▴" : "Advanced filters ▾";
-  });
+  // ---- generic advanced-filter toggle wiring -------------------------------
+  function wireAdvancedToggle(toggleEl, fieldsEl) {
+    toggleEl.addEventListener("click", function () {
+      fieldsEl.classList.toggle("open");
+      toggleEl.textContent = fieldsEl.classList.contains("open") ? "Advanced filters ▴" : "Advanced filters ▾";
+    });
+  }
+  wireAdvancedToggle(els.searchAdvToggle, els.searchAdvFields);
+  wireAdvancedToggle(els.clAdvToggle, els.clAdvFields);
+  wireAdvancedToggle(els.webAdvToggle, els.webAdvFields);
+  wireAdvancedToggle(els.combAdvToggle, els.combAdvFields);
 
   els.webSitePreset.addEventListener("change", function () {
     els.webCustomSiteField.style.display = els.webSitePreset.value === "custom" ? "block" : "none";
@@ -476,18 +548,17 @@
     return WEB_FILTERS[els.webSitePreset.value] || "";
   }
 
-  // ---- query builder (Reddit search) --------------------------------------
+  // ---- generic boolean query builder (used by every mode) -----------------
   function splitList(str) {
     return (str || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
   }
   function quoteIfPhrase(term) {
     return term.indexOf(" ") > -1 ? '"' + term + '"' : term;
   }
-  function buildRedditQuery() {
-    var base = els.queryInput.value.trim();
-    var must = splitList(els.mustField.value);
-    var orList = splitList(els.orField.value);
-    var ignore = splitList(els.ignoreField.value);
+  function buildBooleanQuery(base, mustStr, orStr, ignoreStr) {
+    var must = splitList(mustStr);
+    var orList = splitList(orStr);
+    var ignore = splitList(ignoreStr);
     var clauses = [];
     if (base) clauses.push(base);
     if (orList.length) clauses.push("(" + orList.map(quoteIfPhrase).join(" OR ") + ")");
@@ -522,11 +593,9 @@
     return "just now";
   }
 
-  // Accepts an ISO/RFC-822 date string, a relative phrase already ("2 days
-  // ago"), or null/empty — returns the best human string we can, or null.
   function formatPosted(raw) {
     if (!raw) return null;
-    if (/ago$/i.test(raw.trim())) return raw.trim();
+    if (/ago$/i.test(String(raw).trim())) return String(raw).trim();
     var d = new Date(raw);
     if (!isNaN(d.getTime())) return timeAgo(d.getTime() / 1000);
     return null;
@@ -640,6 +709,7 @@
       stamp.textContent = entry.score + " pts";
 
       var permalink = entry.permalink && entry.permalink.indexOf("http") === 0 ? entry.permalink : "https://www.reddit.com" + entry.permalink;
+      var canExpand = !entry.isExternalLink;
 
       var meta = document.createElement("div");
       meta.className = "entry__meta";
@@ -656,9 +726,19 @@
 
       var title = document.createElement("h2");
       title.className = "entry__title";
-      var link = document.createElement("a");
-      link.href = "#"; link.textContent = entry.title;
-      title.appendChild(link);
+      if (canExpand) {
+        var link = document.createElement("a");
+        link.href = "#"; link.textContent = entry.title;
+        title.appendChild(link);
+      } else {
+        var span = document.createElement("span");
+        span.textContent = entry.title;
+        title.appendChild(span);
+        var note = document.createElement("span");
+        note.className = "no-thread";
+        note.textContent = "  (external link post — no thread to expand)";
+        title.appendChild(note);
+      }
 
       var footer = document.createElement("div");
       footer.className = "entry__footer";
@@ -673,52 +753,54 @@
 
       var copyBodyBtn = null, copyLinksBtn = null;
 
-      link.addEventListener("click", function (e) {
-        e.preventDefault();
-        if (lastOpenPermalink === entry.permalink) { threadBox.innerHTML = ""; lastOpenPermalink = null; return; }
-        lastOpenPermalink = entry.permalink;
-        threadBox.innerHTML = '<p class="entry__body">Loading thread…</p>';
-        apiFetch("/api/post?url=" + encodeURIComponent(entry.permalink))
-          .then(function (post) {
-            threadBox.innerHTML = "";
-            var allUrls = []; var fullTextParts = [entry.title];
-            if (post.selftext) {
-              var body = document.createElement("p"); body.className = "entry__body";
-              linkifyInto(body, post.selftext);
-              extractUrls(post.selftext).forEach(function (u) { allUrls.push(u); });
-              threadBox.appendChild(body); fullTextParts.push(post.selftext);
-            }
-            (post.comments || []).forEach(function (c) { threadBox.appendChild(renderComment(c, allUrls)); });
+      if (canExpand) {
+        title.querySelector("a").addEventListener("click", function (e) {
+          e.preventDefault();
+          if (lastOpenPermalink === entry.permalink) { threadBox.innerHTML = ""; lastOpenPermalink = null; return; }
+          lastOpenPermalink = entry.permalink;
+          threadBox.innerHTML = '<p class="entry__body">Loading thread…</p>';
+          apiFetch("/api/post?url=" + encodeURIComponent(entry.permalink))
+            .then(function (post) {
+              threadBox.innerHTML = "";
+              var allUrls = []; var fullTextParts = [entry.title];
+              if (post.selftext) {
+                var body = document.createElement("p"); body.className = "entry__body";
+                linkifyInto(body, post.selftext);
+                extractUrls(post.selftext).forEach(function (u) { allUrls.push(u); });
+                threadBox.appendChild(body); fullTextParts.push(post.selftext);
+              }
+              (post.comments || []).forEach(function (c) { threadBox.appendChild(renderComment(c, allUrls)); });
 
-            if (!copyBodyBtn) {
-              copyBodyBtn = makeCopyButton("Copy full text", function () {
-                var text = fullTextParts.join("\n\n");
-                (post.comments || []).forEach(function collectText(c) {
-                  text += "\n\n— " + (c.author || "[deleted]") + ": " + c.body;
-                  (c.replies || []).forEach(collectText);
+              if (!copyBodyBtn) {
+                copyBodyBtn = makeCopyButton("Copy full text", function () {
+                  var text = fullTextParts.join("\n\n");
+                  (post.comments || []).forEach(function collectText(c) {
+                    text += "\n\n— " + (c.author || "[deleted]") + ": " + c.body;
+                    (c.replies || []).forEach(collectText);
+                  });
+                  return text;
                 });
-                return text;
-              });
-              footer.appendChild(copyBodyBtn);
-            }
-            if (allUrls.length && !copyLinksBtn) {
-              copyLinksBtn = makeCopyButton("Copy all links (" + allUrls.length + ")", function () { return allUrls.join("\n"); });
-              footer.appendChild(copyLinksBtn);
-              var linksBox = document.createElement("div"); linksBox.className = "thread-links";
-              var lt = document.createElement("p"); lt.className = "thread-links__title";
-              lt.textContent = "Extracted links (" + allUrls.length + ")";
-              var ul = document.createElement("ul");
-              allUrls.forEach(function (u) {
-                var li = document.createElement("li");
-                var a = document.createElement("a"); a.href = u; a.target = "_blank"; a.rel = "noopener"; a.textContent = u;
-                li.appendChild(a); ul.appendChild(li);
-              });
-              linksBox.appendChild(lt); linksBox.appendChild(ul);
-              threadBox.appendChild(linksBox);
-            }
-          })
-          .catch(function (err) { threadBox.innerHTML = '<p class="entry__body">Could not load thread: ' + err.message + "</p>"; });
-      });
+                footer.appendChild(copyBodyBtn);
+              }
+              if (allUrls.length && !copyLinksBtn) {
+                copyLinksBtn = makeCopyButton("Copy all links (" + allUrls.length + ")", function () { return allUrls.join("\n"); });
+                footer.appendChild(copyLinksBtn);
+                var linksBox = document.createElement("div"); linksBox.className = "thread-links";
+                var lt = document.createElement("p"); lt.className = "thread-links__title";
+                lt.textContent = "Extracted links (" + allUrls.length + ")";
+                var ul = document.createElement("ul");
+                allUrls.forEach(function (u) {
+                  var li = document.createElement("li");
+                  var a = document.createElement("a"); a.href = u; a.target = "_blank"; a.rel = "noopener"; a.textContent = u;
+                  li.appendChild(a); ul.appendChild(li);
+                });
+                linksBox.appendChild(lt); linksBox.appendChild(ul);
+                threadBox.appendChild(linksBox);
+              }
+            })
+            .catch(function (err) { threadBox.innerHTML = '<p class="entry__body">Could not load thread: ' + err.message + "</p>"; });
+        });
+      }
 
       article.appendChild(stamp); article.appendChild(meta); article.appendChild(title);
       article.appendChild(footer); article.appendChild(threadBox);
@@ -726,7 +808,7 @@
     });
   }
 
-  // ---- Simple rendering for Craigslist / Web (content already complete) --
+  // ---- Simple rendering for Craigslist / Web / discovery (content already complete) --
   function renderSimpleEntries(list, opts) {
     els.results.innerHTML = "";
     if (!list.length) {
@@ -745,8 +827,7 @@
 
     var meta = document.createElement("div");
     meta.className = "entry__meta";
-    var metaText = "#" + String(i + 1).padStart(4, "0") + " · " + opts.metaFor(item);
-    meta.textContent = metaText;
+    meta.textContent = "#" + String(i + 1).padStart(4, "0") + " · " + opts.metaFor(item);
     var posted = opts.postedFor ? opts.postedFor(item) : null;
     if (posted) {
       meta.appendChild(document.createTextNode(" · "));
@@ -771,7 +852,7 @@
 
     var footer = document.createElement("div");
     footer.className = "entry__footer";
-    footer.appendChild(makeExternalLink(item.link || "#", "View source ↗"));
+    footer.appendChild(makeExternalLink(item.link || "#", opts.viewLabel || "View source ↗"));
     footer.appendChild(makeCopyButton("Copy title+link", function () {
       return (item.title || "") + "\n" + (item.link || "");
     }));
@@ -815,63 +896,62 @@
     var country = COUNTRY_MAP[els.countrySelect.value] || COUNTRY_MAP[""];
     var p;
 
-    if (mode === "subreddit") {
-      var sub = els.subInput.value.trim().replace(/^r\//, "");
-      var sort = els.subSort.value, t = els.subTime.value;
-      p = apiFetch("/api/subreddit/" + encodeURIComponent(sub) + "?sort=" + sort + "&limit=" + limit + (t ? "&t=" + t : ""))
-        .then(function (data) { return { kind: "reddit", list: data.posts }; });
-
-    } else if (mode === "search") {
-      var q = buildRedditQuery();
+    if (mode === "search") {
+      var q = buildBooleanQuery(els.queryInput.value.trim(), els.searchMust.value, els.searchOr.value, els.searchIgnore.value);
       if (!q) return failEarly("Enter a query or an Advanced filter first.");
       var sort2 = els.searchSort.value, t2 = els.searchTime.value;
       p = apiFetch("/api/search?q=" + encodeURIComponent(q) + "&sort=" + sort2 + "&limit=" + limit + (t2 ? "&t=" + t2 : ""))
         .then(function (data) { return { kind: "reddit", list: data.results }; });
 
     } else if (mode === "craigslist") {
-      var clq = els.clQuery.value.trim();
+      var clq = buildBooleanQuery(els.clQuery.value.trim(), els.clMust.value, els.clOr.value, els.clIgnore.value);
       if (!clq) return failEarly("Enter a query first.");
       var city = els.clCity.value.trim() || "newyork";
-      var category = els.clCategory.value.trim() || "etc,ggg";
-      p = apiFetch("/api/craigslist?city=" + encodeURIComponent(city) + "&category=" + encodeURIComponent(category) + "&q=" + encodeURIComponent(clq) + "&limit=" + limit)
+      var category = els.clCategory.value.trim();
+      var clt = els.clTime.value;
+      p = apiFetch("/api/craigslist?city=" + encodeURIComponent(city) + "&category=" + encodeURIComponent(category) + "&q=" + encodeURIComponent(clq) + "&limit=" + limit + (clt ? "&t=" + clt : "") + (country.gl ? "&gl=" + country.gl : ""))
         .then(function (data) { return { kind: "craigslist", list: data.results }; });
 
     } else if (mode === "web") {
-      var wq = els.webQuery.value.trim();
+      var wq = buildBooleanQuery(els.webQuery.value.trim(), els.webMust.value, els.webOr.value, els.webIgnore.value);
       if (!wq) return failEarly("Enter a query first.");
       var filter = currentWebFilter();
-      p = apiFetch("/api/websearch?q=" + encodeURIComponent(wq) + (filter ? "&filter=" + encodeURIComponent(filter) : "") + (country.gl ? "&gl=" + country.gl : "") + "&num=" + limit)
+      var wt = els.webTime.value;
+      p = apiFetch("/api/websearch?q=" + encodeURIComponent(wq) + (filter ? "&filter=" + encodeURIComponent(filter) : "") + (country.gl ? "&gl=" + country.gl : "") + (wt ? "&t=" + wt : "") + "&num=" + limit)
         .then(function (data) { return { kind: "web", list: data.results }; });
 
     } else if (mode === "combined") {
-      var cq = els.combQuery.value.trim();
+      var cq = buildBooleanQuery(els.combQuery.value.trim(), els.combMust.value, els.combOr.value, els.combIgnore.value);
       if (!cq) return failEarly("Enter a query first.");
       var tasks = [];
       if (els.combReddit.checked) {
         tasks.push(
           apiFetch("/api/search?q=" + encodeURIComponent(cq) + "&sort=new&limit=" + limit)
-            .then(function (data) { return { label: "Reddit", list: data.results, opts: {
-              metaFor: function (item) { return "r/" + item.subreddit + " · u/" + (item.author || "[deleted]") + " · " + item.score + " pts, " + item.numComments + " comments"; },
-              bodyFor: function () { return ""; },
-              postedFor: function (item) { return item.createdUtc ? timeAgo(item.createdUtc) : null; },
-            }, normalize: function (data2) {
-              return data2.map(function (item) {
+            .then(function (data) {
+              var list = data.results.map(function (item) {
                 item.link = item.permalink && item.permalink.indexOf("http") === 0 ? item.permalink : "https://www.reddit.com" + item.permalink;
                 return item;
               });
-            } }; })
+              return { label: "Reddit", list: list, opts: {
+                metaFor: function (item) { return "r/" + item.subreddit + " · u/" + (item.author || "[deleted]") + " · " + item.score + " pts, " + item.numComments + " comments"; },
+                bodyFor: function () { return ""; },
+                postedFor: function (item) { return item.createdUtc ? timeAgo(item.createdUtc) : null; },
+                viewLabel: "View on Reddit ↗",
+              } };
+            })
             .catch(function (err) { return { label: "Reddit", list: [], error: err.message }; })
         );
       }
       if (els.combCraigslist.checked) {
         var ccity = els.clCity.value.trim() || "newyork";
-        var ccat = els.clCategory.value.trim() || "etc,ggg";
+        var ccat = els.clCategory.value.trim();
         tasks.push(
-          apiFetch("/api/craigslist?city=" + encodeURIComponent(ccity) + "&category=" + encodeURIComponent(ccat) + "&q=" + encodeURIComponent(cq) + "&limit=" + limit)
+          apiFetch("/api/craigslist?city=" + encodeURIComponent(ccity) + "&category=" + encodeURIComponent(ccat) + "&q=" + encodeURIComponent(cq) + "&limit=" + limit + (country.gl ? "&gl=" + country.gl : ""))
             .then(function (data) { return { label: "Craigslist", list: data.results, opts: {
-              metaFor: function (item) { return item.city + "/" + item.category; },
-              bodyFor: function (item) { return item.description || ""; },
-              postedFor: function (item) { return formatPosted(item.pubDate); },
+              metaFor: function (item) { return "craigslist · " + item.city; },
+              bodyFor: function (item) { return item.snippet || ""; },
+              postedFor: function (item) { return formatPosted(item.date); },
+              viewLabel: "View on Craigslist ↗",
             } }; })
             .catch(function (err) { return { label: "Craigslist", list: [], error: err.message }; })
         );
@@ -884,10 +964,24 @@
               metaFor: function (item) { return item.source; },
               bodyFor: function (item) { return item.snippet || ""; },
               postedFor: function (item) { return formatPosted(item.date); },
+              viewLabel: "View source ↗",
             } }; })
             .catch(function (err) { return { label: "Web", list: [], error: err.message }; })
         );
       }
+      [["combX", "x", "X"], ["combLinkedin", "linkedin", "LinkedIn"], ["combFacebook", "facebook", "Facebook"]].forEach(function (t) {
+        if (!els[t[0]].checked) return;
+        tasks.push(
+          apiFetch("/api/discover?platform=" + t[1] + "&q=" + encodeURIComponent(cq) + "&num=" + limit + (country.gl ? "&gl=" + country.gl : ""))
+            .then(function (data) { return { label: t[2] + " (discovery)", list: data.results, opts: {
+              metaFor: function (item) { return item.source; },
+              bodyFor: function (item) { return item.snippet || ""; },
+              postedFor: function (item) { return formatPosted(item.date); },
+              viewLabel: "View on " + t[2] + " ↗",
+            } }; })
+            .catch(function (err) { return { label: t[2] + " (discovery)", list: [], error: err.message }; })
+        );
+      });
       if (!tasks.length) return failEarly("Check at least one source.");
       p = Promise.all(tasks).then(function (groups) { return { kind: "combined", groups: groups }; });
     }
@@ -898,9 +992,10 @@
         els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
       } else if (result.kind === "craigslist") {
         renderSimpleEntries(result.list, {
-          metaFor: function (item) { return item.city + "/" + item.category + (item._error ? " · ERROR" : ""); },
-          bodyFor: function (item) { return item.description || ""; },
-          postedFor: function (item) { return formatPosted(item.pubDate); },
+          metaFor: function (item) { return "craigslist · " + item.city; },
+          bodyFor: function (item) { return item.snippet || ""; },
+          postedFor: function (item) { return formatPosted(item.date); },
+          viewLabel: "View on Craigslist ↗",
         });
         els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
       } else if (result.kind === "web") {
@@ -908,6 +1003,7 @@
           metaFor: function (item) { return item.source; },
           bodyFor: function (item) { return item.snippet || ""; },
           postedFor: function (item) { return formatPosted(item.date); },
+          viewLabel: "View source ↗",
         });
         els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
       } else if (result.kind === "combined") {
@@ -937,8 +1033,7 @@
 
   // ---- launcher (X / LinkedIn / Facebook / Discord) ------------------------
   function currentQueryText() {
-    if (mode === "subreddit") return els.subInput.value.trim();
-    if (mode === "search") return buildRedditQuery() || els.queryInput.value.trim();
+    if (mode === "search") return buildBooleanQuery(els.queryInput.value.trim(), els.searchMust.value, els.searchOr.value, els.searchIgnore.value) || els.queryInput.value.trim();
     if (mode === "craigslist") return els.clQuery.value.trim();
     if (mode === "web") return els.webQuery.value.trim();
     if (mode === "combined") return els.combQuery.value.trim();
@@ -966,7 +1061,7 @@
   });
 
   // ---- default startup query (Reddit search, as before) --------------------
-  els.orField.value = "survey, study, focus group";
+  els.searchOr.value = "survey, study, focus group";
   els.searchSort.value = "new";
   if (localStorage.getItem("signalLogApiBase")) {
     runFetch();
