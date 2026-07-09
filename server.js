@@ -41,8 +41,8 @@ app.use((req, res, next) => {
 app.get("/api/subreddit/:name", async (req, res) => {
   try {
     const { name } = req.params;
-    const { sort = "hot", limit = 25 } = req.query;
-    const posts = await fetchSubreddit(name, sort, Number(limit));
+    const { sort = "hot", limit = 25, t = "" } = req.query;
+    const posts = await fetchSubreddit(name, sort, Number(limit), t);
     res.json({ subreddit: name, sort, count: posts.length, posts });
   } catch (err) {
     res.status(502).json({ error: err.message });
@@ -51,9 +51,9 @@ app.get("/api/subreddit/:name", async (req, res) => {
 
 app.get("/api/search", async (req, res) => {
   try {
-    const { q, subreddit, sort = "relevance", limit = 25 } = req.query;
+    const { q, subreddit, sort = "relevance", limit = 25, t = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await searchReddit(q, { subreddit, sort, limit: Number(limit) });
+    const results = await searchReddit(q, { subreddit, sort, limit: Number(limit), timeRange: t });
     res.json({ query: q, subreddit: subreddit || null, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
