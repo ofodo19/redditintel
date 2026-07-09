@@ -5,38 +5,49 @@ const BASE_URL = "https://old.reddit.com";
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set a real contact
 const MIN_REQUEST_GAP_MS = 1500;
 const CACHE_TTL_MS = 60 * 1000;
+const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS) || 25000;
 
 // -----------------------------------------------------------------------
 // Optional: route requests through a scraping-proxy service instead of
 // hitting Reddit directly from Render's IP. Set PROXY_API_KEY as an env
-// var on Render to turn this on; leave it unset to fetch directly (which
-// is what was 403-ing before).
+// var on Render to turn this on; leave it unset to fetch directly.
 //
-// This example uses ScraperAPI's URL pattern (api key + target url as
-// query params) since it's one of the most common shapes for these
-// services: https://api.scraperapi.com/?api_key=KEY&url=TARGET
-// If your provider works differently (e.g. an Authorization header
-// instead of a query param, or a different base URL), swap the URL-
-// building line below to match their docs — everything else stays the same.
+// If your provider's free tier has its own short internal timeout (this is
+// the likely cause of "timeout of 2000ms exceeded" errors), check their
+// docs for a timeout/render query param and set PROXY_EXTRA_PARAMS on
+// Render to whatever they call it, e.g. "timeout=15000" or "render=false".
 const PROXY_API_KEY = process.env.PROXY_API_KEY;
 const PROXY_BASE = process.env.PROXY_BASE || "https://api.scraperapi.com/";
+const PROXY_EXTRA_PARAMS = process.env.PROXY_EXTRA_PARAMS || "";
 
 function buildFetchUrl(targetUrl) {
-  if (!PROXY_API_KEY) return targetUrl; // no proxy configured — fetch directly
-  return `${PROXY_BASE}?api_key=${PROXY_API_KEY}&url=${encodeURIComponent(targetUrl)}`;
+  if (!PROXY_API_KEY) return targetUrl;
+  let proxyUrl = `${PROXY_BASE}?api_key=${PROXY_API_KEY}&url=${encodeURIComponent(targetUrl)}`;
+  if (PROXY_EXTRA_PARAMS) proxyUrl += `&${PROXY_EXTRA_PARAMS}`;
+  return proxyUrl;
 }
 
 let lastRequestAt = 0;
 let queue = Promise.resolve();
 const cache = new Map();
 
+async function rawGet(url) {
+  const fetchUrl = buildFetchUrl(url);
+  return axios.get(fetchUrl, { headers: { "User-Agent": USER_AGENT }, timeout: REQUEST_TIMEOUT_MS });
+}
+
 function throttledGet(url) {
   queue = queue.then(async () => {
     const wait = Math.max(0, lastRequestAt + MIN_REQUEST_GAP_MS - Date.now());
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastRequestAt = Date.now();
-    const fetchUrl = buildFetchUrl(url);
-    return axios.get(fetchUrl, { headers: { "User-Agent": USER_AGENT }, timeout: 20000 });
+    try {
+      return await rawGet(url);
+    } catch (err) {
+      // One automatic retry — covers transient proxy-side timeouts/hiccups.
+      await new Promise((r) => setTimeout(r, 1000));
+      return await rawGet(url);
+    }
   });
   return queue;
 }
@@ -49,10 +60,12 @@ async function cachedFetch(url) {
   return res.data;
 }
 
-export async function fetchSubreddit(subreddit, sort = "hot", limit = 25) {
-  const url = `${BASE_URL}/r/${encodeURIComponent(subreddit)}/${sort}/`;
-  const html = await cachedFetch(url);
-  const $ = cheerio.load(html);
+// ---------------------------------------------------------------------------
+// Shared parsing helpers
+// ---------------------------------------------------------------------------
+
+/** Parses "thing"-style listing rows (subreddit hot/new/top/rising pages). */
+function parseListingThings($, limit) {
   const posts = [];
   $("div.thing[data-fullname]").each((_, el) => {
     if (posts.length >= limit) return;
@@ -72,26 +85,53 @@ export async function fetchSubreddit(subreddit, sort = "hot", limit = 25) {
   return posts;
 }
 
-export async function searchReddit(query, { subreddit, sort = "relevance", limit = 25 } = {}) {
-  const base = subreddit ? `${BASE_URL}/r/${encodeURIComponent(subreddit)}` : BASE_URL;
-  const url = `${base}/search/?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
-  const html = await cachedFetch(url);
-  const $ = cheerio.load(html);
+/** Parses search-results-page rows, which use a different wrapper than listings. */
+function parseSearchResults($, limit) {
   const results = [];
-  $("div.thing[data-fullname]").each((_, el) => {
+  // Old Reddit's search page wraps each hit in .search-result-link, not .thing —
+  // this was the bug causing search to always return zero results.
+  $("div.search-result-link").each((_, el) => {
     if (results.length >= limit) return;
     const $el = $(el);
+    const titleLink = $el.find("a.search-title").first();
+    const href = titleLink.attr("href") || "";
+    const scoreText = $el.find(".search-score").first().text().trim(); // e.g. "42 points"
+    const commentsText = $el.find(".search-comments").first().text().trim(); // e.g. "13 comments"
+
     results.push({
-      id: $el.attr("data-fullname"),
-      title: $el.find("a.title").first().text().trim(),
-      permalink: $el.attr("data-permalink"),
-      author: $el.attr("data-author"),
-      score: Number($el.attr("data-score")) || 0,
-      numComments: Number($el.attr("data-comments-count")) || 0,
-      subreddit: $el.attr("data-subreddit"),
+      id: $el.attr("data-fullname") || href,
+      title: titleLink.text().trim(),
+      permalink: href, // absolute URL — fetchPost() handles absolute URLs already
+      author: $el.attr("data-author") || $el.find(".search-author a").first().text().trim() || null,
+      score: parseInt(scoreText, 10) || 0,
+      numComments: parseInt(commentsText, 10) || 0,
+      subreddit: $el.attr("data-subreddit") || ($el.find(".search-subreddit-link").first().text().trim() || "").replace(/^r\//, ""),
     });
   });
   return results;
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+export async function fetchSubreddit(subreddit, sort = "hot", limit = 25, timeRange = "") {
+  let url = `${BASE_URL}/r/${encodeURIComponent(subreddit)}/${sort}/`;
+  if (timeRange && (sort === "top" || sort === "controversial")) {
+    url += `?t=${encodeURIComponent(timeRange)}`;
+  }
+  const html = await cachedFetch(url);
+  const $ = cheerio.load(html);
+  return parseListingThings($, limit);
+}
+
+export async function searchReddit(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+  const base = subreddit ? `${BASE_URL}/r/${encodeURIComponent(subreddit)}` : BASE_URL;
+  let url = `${base}/search/?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
+  if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
+  const html = await cachedFetch(url);
+  const $ = cheerio.load(html);
+  return parseSearchResults($, limit);
 }
 
 function parseComments($, container) {
@@ -127,6 +167,7 @@ export async function fetchPost(permalinkOrUrl) {
     selftext: $(".usertext-body .md").first().text().trim(),
     subreddit: postEl.attr("data-subreddit"),
     url: postEl.attr("data-url"),
+    permalink: url,
   };
   const topLevelContainer = $(".commentarea > .sitetable").first();
   post.comments = parseComments($, topLevelContainer);
