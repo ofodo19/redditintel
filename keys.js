@@ -1,6 +1,4 @@
 // Collects "families" of env vars like API_KEY, API_KEY_1, API_KEY_2, ...
-// or SERPER_API_KEY, SERPER_API_KEY_1, SERPER_API_KEY_2, ...
-// Returns a flat array of whatever values are set (empty array if none).
 export function collectKeys(prefix) {
   const keys = [];
   if (process.env[prefix]) keys.push(process.env[prefix]);
@@ -12,14 +10,32 @@ export function collectKeys(prefix) {
   return keys;
 }
 
-// Simple round-robin picker across a key list. Call next() each time you
-// need a key — spreads load/quota across all configured keys.
+// Round-robin rotator that also remembers which keys recently failed (e.g.
+// quota exhausted, wrong plan, revoked) and skips them until every key has
+// failed once, at which point it resets and tries all of them again. This
+// means one bad/exhausted key in a family of several never silently breaks
+// everything — it just gets skipped in favor of the others.
 export function makeRotator(keys) {
+  const list = keys.slice();
   let idx = 0;
-  return function next() {
-    if (!keys.length) return null;
-    const k = keys[idx % keys.length];
-    idx++;
-    return k;
-  };
+  const failed = new Set();
+
+  function getNext() {
+    if (!list.length) return null;
+    let attempts = 0;
+    while (failed.has(list[idx]) && attempts < list.length) {
+      idx = (idx + 1) % list.length;
+      attempts++;
+    }
+    if (attempts === list.length) failed.clear(); // all failed — give everyone another chance
+    const key = list[idx];
+    idx = (idx + 1) % list.length;
+    return key;
+  }
+
+  function markFailed(key) {
+    failed.add(key);
+  }
+
+  return { getNext, markFailed, all: () => list.slice() };
 }
