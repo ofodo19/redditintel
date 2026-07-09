@@ -1,7 +1,7 @@
 import express from "express";
 import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
 import { searchCraigslist } from "./craigslist.js";
-import { webSearch } from "./websearch.js";
+import { webSearch, timeRangeToTbs } from "./websearch.js";
 import { collectKeys } from "./keys.js";
 
 const app = express();
@@ -76,15 +76,18 @@ app.get("/api/post", async (req, res) => {
 });
 
 // -----------------------------------------------------------------------
-// Craigslist route (real RSS feeds — see craigslist.js)
+// Craigslist route — search-backed via Serper/Google (see craigslist.js
+// for why: direct requests to craigslist.org from Render were
+// timing out/403-ing, same IP-blocking issue Reddit had).
 // -----------------------------------------------------------------------
 app.get("/api/craigslist", async (req, res) => {
   try {
-    const { city, category = "etc,ggg", q, limit = 25 } = req.query;
-    if (!city) return res.status(400).json({ error: "missing city param, e.g. city=newyork" });
+    const { city, category = "", q, limit = 25, t = "", gl = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await searchCraigslist(city, category, q, Number(limit));
-    res.json({ city, category, query: q, count: results.length, results });
+    const results = await searchCraigslist(city, category, q, {
+      gl, tbs: timeRangeToTbs(t), num: Number(limit),
+    });
+    res.json({ city: city || "any", category, query: q, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
@@ -95,10 +98,34 @@ app.get("/api/craigslist", async (req, res) => {
 // -----------------------------------------------------------------------
 app.get("/api/websearch", async (req, res) => {
   try {
-    const { q, filter = "", num = 10, gl = "" } = req.query;
+    const { q, filter = "", num = 10, gl = "", t = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await webSearch(q, { filter, num: Number(num), gl });
+    const results = await webSearch(q, { filter, num: Number(num), gl, tbs: timeRangeToTbs(t) });
     res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// -----------------------------------------------------------------------
+// Discovery search for X / LinkedIn / Facebook — stays entirely on
+// Google/Serper's side of the fence (same mechanism as Web/Craigslist
+// above: a "site:x.com your query" search). This never logs into or
+// directly requests those platforms, so it doesn't carry the ToS/login-wall
+// risk a direct scrape would — it's the same as a person Googling
+// "site:x.com keyword" themselves. Only shows whatever's publicly indexed;
+// pair with the launcher buttons in the app for live, logged-in browsing.
+// -----------------------------------------------------------------------
+const DISCOVERY_DOMAINS = { x: "x.com", linkedin: "linkedin.com", facebook: "facebook.com" };
+
+app.get("/api/discover", async (req, res) => {
+  try {
+    const { platform, q, num = 10, gl = "", t = "" } = req.query;
+    const domain = DISCOVERY_DOMAINS[platform];
+    if (!domain) return res.status(400).json({ error: "platform must be one of: x, linkedin, facebook" });
+    if (!q) return res.status(400).json({ error: "missing q param" });
+    const results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+    res.json({ platform, query: q, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
