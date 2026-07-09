@@ -871,17 +871,26 @@
   function renderCombinedResults(groups) {
     els.results.innerHTML = "";
     var anyResults = groups.some(function (g) { return g.list.length > 0; });
-    if (!anyResults) {
+    var anyErrors = groups.some(function (g) { return g.error; });
+    if (!anyResults && !anyErrors) {
       var empty = document.createElement("div");
       empty.className = "empty-state"; empty.textContent = "No entries from any selected source. Try a different query.";
       els.results.appendChild(empty); return;
     }
     groups.forEach(function (g) {
-      if (!g.list.length) return;
+      if (!g.list.length && !g.error) return;
       var header = document.createElement("div");
       header.className = "source-header";
       header.textContent = g.label + " (" + g.list.length + ")";
       els.results.appendChild(header);
+      if (g.error) {
+        var errBox = document.createElement("div");
+        errBox.className = "empty-state";
+        errBox.style.color = "var(--accent)";
+        errBox.style.textAlign = "left";
+        errBox.textContent = "✕ " + g.error;
+        els.results.appendChild(errBox);
+      }
       g.list.forEach(function (item, i) {
         els.results.appendChild(buildSimpleCard(item, i, g.opts));
       });
