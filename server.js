@@ -1,5 +1,8 @@
 import express from "express";
 import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
+import { searchCraigslist } from "./craigslist.js";
+import { webSearch } from "./websearch.js";
+import { collectKeys } from "./keys.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -7,20 +10,21 @@ const PORT = process.env.PORT || 3000;
 // -----------------------------------------------------------------------
 // Privacy / access control
 // -----------------------------------------------------------------------
-// Set this before starting the server:
+// Set one or more before starting the server:
 //   API_KEY=some-long-random-string node server.js
-// The app (webapp/index.html) sends this back as an `x-api-key` header.
-// This is NOT encryption — it just means anyone who stumbles onto this
-// server's address without the key gets rejected. Real privacy comes from
-// where you run this (see server/README.md): keep it off the public
-// internet entirely (Termux on your own phone, or a home server reachable
-// only over Tailscale/your LAN).
-const API_KEY = process.env.API_KEY;
+// or several, e.g. on Render's Environment tab:
+//   API_KEY_1=key-for-my-phone
+//   API_KEY_2=key-for-backup-device
+// Any of them will be accepted — useful if you want a separate key per
+// device without having to update every device when you rotate one.
+// The app (webapp/index.html) sends whichever one you configure it with
+// back as an `x-api-key` header.
+const validApiKeys = collectKeys("API_KEY");
 
 app.use((req, res, next) => {
   // CORS: required so the WebView app (loaded from a file:// or app://
   // origin) is allowed to call this server at all. This does not gate
-  // *who* can call the API — the API key below does that.
+  // *who* can call the API — the API key check below does that.
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
   if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -28,15 +32,15 @@ app.use((req, res, next) => {
 });
 
 app.use((req, res, next) => {
-  if (!API_KEY) return next(); // no key configured = open (fine only on a fully private LAN/loopback)
-  if (req.headers["x-api-key"] !== API_KEY) {
+  if (!validApiKeys.length) return next(); // no key configured = open (fine only on pure loopback)
+  if (!validApiKeys.includes(req.headers["x-api-key"])) {
     return res.status(401).json({ error: "missing or invalid API key" });
   }
   next();
 });
 
 // -----------------------------------------------------------------------
-// Routes
+// Reddit routes
 // -----------------------------------------------------------------------
 app.get("/api/subreddit/:name", async (req, res) => {
   try {
@@ -71,6 +75,35 @@ app.get("/api/post", async (req, res) => {
   }
 });
 
+// -----------------------------------------------------------------------
+// Craigslist route (real RSS feeds — see craigslist.js)
+// -----------------------------------------------------------------------
+app.get("/api/craigslist", async (req, res) => {
+  try {
+    const { city, category = "etc,ggg", q, limit = 25 } = req.query;
+    if (!city) return res.status(400).json({ error: "missing city param, e.g. city=newyork" });
+    if (!q) return res.status(400).json({ error: "missing q param" });
+    const results = await searchCraigslist(city, category, q, Number(limit));
+    res.json({ city, category, query: q, count: results.length, results });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// -----------------------------------------------------------------------
+// General web search (Serper and/or Google Custom Search — see websearch.js)
+// -----------------------------------------------------------------------
+app.get("/api/websearch", async (req, res) => {
+  try {
+    const { q, site = "", num = 10 } = req.query;
+    if (!q) return res.status(400).json({ error: "missing q param" });
+    const results = await webSearch(q, { site, num: Number(num) });
+    res.json({ query: q, site: site || null, count: results.length, results });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
 app.get("/api/health", (req, res) => res.json({ ok: true }));
 
 // Bind to all interfaces so it's reachable on your LAN/Tailscale — but see
@@ -78,5 +111,9 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
 // private network.
 app.listen(PORT, "0.0.0.0", () => {
   console.log(`Signal Log server running on port ${PORT}`);
-  console.log(API_KEY ? "API key required." : "WARNING: no API_KEY set — anyone reaching this address can use it.");
+  console.log(
+    validApiKeys.length
+      ? `${validApiKeys.length} API key(s) accepted.`
+      : "WARNING: no API_KEY set — anyone reaching this address can use it."
+  );
 });
