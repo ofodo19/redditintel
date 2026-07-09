@@ -164,12 +164,19 @@ export async function fetchPost(permalinkOrUrl) {
   const html = await cachedFetch(url);
   const $ = cheerio.load(html);
   const postEl = $("div.thing[data-fullname]").first();
+  // IMPORTANT: scope selftext/title to postEl, not the whole page. The
+  // subreddit's sidebar description lives in an element with the exact
+  // same classes (.usertext-body .md) and appears earlier in the raw HTML
+  // than the post itself — searching the whole page with $(...) instead of
+  // postEl.find(...) was grabbing the sidebar's "Welcome to r/X..." text
+  // instead of the actual post body. This was the cause of search results
+  // seeming to open the subreddit instead of the real post.
   const post = {
     id: postEl.attr("data-fullname"),
-    title: $("a.title").first().text().trim(),
+    title: postEl.find("a.title").first().text().trim() || $("a.title").first().text().trim(),
     author: postEl.attr("data-author"),
     score: Number(postEl.attr("data-score")) || 0,
-    selftext: $(".usertext-body .md").first().text().trim(),
+    selftext: postEl.find(".usertext-body .md").first().text().trim(),
     subreddit: postEl.attr("data-subreddit"),
     url: postEl.attr("data-url"),
     permalink: url,
