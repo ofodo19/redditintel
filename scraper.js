@@ -62,17 +62,54 @@ function parseSearchResults($, limit) {
     if (results.length >= limit) return;
     const $el = $(el);
     const titleLink = $el.find("a.search-title").first();
-    const href = titleLink.attr("href") || "";
+    const titleHref = titleLink.attr("href") || "";
     const scoreText = $el.find(".search-score").first().text().trim(); // e.g. "42 points"
     const commentsText = $el.find(".search-comments").first().text().trim(); // e.g. "13 comments"
+    const commentsHref = $el.find(".search-comments").first().attr("href") || "";
+
+    // The title link's href is NOT reliably the comments page — for link
+    // posts (anything submitting an external URL) it points to that
+    // external URL instead, which is what caused clicking a result to load
+    // the wrong thing (e.g. the subreddit's own front page/sidebar, if the
+    // href happened to resolve there). data-permalink (when present) and
+    // the "N comments" link are both reliably the actual thread URL
+    // regardless of post type, so prefer those over the title's href.
+    const dataPermalink = $el.attr("data-permalink");
+    let permalink;
+    if (dataPermalink) {
+      permalink = dataPermalink;
+    } else if (/\/comments\//.test(commentsHref)) {
+      permalink = commentsHref;
+    } else if (/\/comments\//.test(titleHref)) {
+      permalink = titleHref;
+    } else {
+      permalink = titleHref; // last resort — may be an external link for link-posts
+    }
+
+    // Prefer a real timestamp: data-timestamp if the row happens to carry
+    // one, else the <time datetime="..."> ISO string Old Reddit renders
+    // next to "submitted X ago" on search result rows.
+    let createdUtc = null;
+    const dataTimestamp = $el.attr("data-timestamp");
+    if (dataTimestamp) {
+      createdUtc = Number(dataTimestamp) / 1000;
+    } else {
+      const iso = $el.find("time").first().attr("datetime");
+      if (iso) {
+        const parsed = Date.parse(iso);
+        if (!isNaN(parsed)) createdUtc = parsed / 1000;
+      }
+    }
 
     results.push({
-      id: $el.attr("data-fullname") || href,
+      id: $el.attr("data-fullname") || permalink,
       title: titleLink.text().trim(),
-      permalink: href, // absolute URL — fetchPost() handles absolute URLs already
+      permalink,
+      isExternalLink: !/\/comments\//.test(permalink), // true = link post, no reddit thread to expand
       author: $el.attr("data-author") || $el.find(".search-author a").first().text().trim() || null,
       score: parseInt(scoreText, 10) || 0,
       numComments: parseInt(commentsText, 10) || 0,
+      createdUtc,
       subreddit: $el.attr("data-subreddit") || ($el.find(".search-subreddit-link").first().text().trim() || "").replace(/^r\//, ""),
     });
   });
