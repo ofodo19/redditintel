@@ -6,6 +6,26 @@ const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set 
 const MIN_REQUEST_GAP_MS = 1500;
 const CACHE_TTL_MS = 60 * 1000;
 
+// -----------------------------------------------------------------------
+// Optional: route requests through a scraping-proxy service instead of
+// hitting Reddit directly from Render's IP. Set PROXY_API_KEY as an env
+// var on Render to turn this on; leave it unset to fetch directly (which
+// is what was 403-ing before).
+//
+// This example uses ScraperAPI's URL pattern (api key + target url as
+// query params) since it's one of the most common shapes for these
+// services: https://api.scraperapi.com/?api_key=KEY&url=TARGET
+// If your provider works differently (e.g. an Authorization header
+// instead of a query param, or a different base URL), swap the URL-
+// building line below to match their docs — everything else stays the same.
+const PROXY_API_KEY = process.env.PROXY_API_KEY;
+const PROXY_BASE = process.env.PROXY_BASE || "https://api.scraperapi.com/";
+
+function buildFetchUrl(targetUrl) {
+  if (!PROXY_API_KEY) return targetUrl; // no proxy configured — fetch directly
+  return `${PROXY_BASE}?api_key=${PROXY_API_KEY}&url=${encodeURIComponent(targetUrl)}`;
+}
+
 let lastRequestAt = 0;
 let queue = Promise.resolve();
 const cache = new Map();
@@ -15,7 +35,8 @@ function throttledGet(url) {
     const wait = Math.max(0, lastRequestAt + MIN_REQUEST_GAP_MS - Date.now());
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastRequestAt = Date.now();
-    return axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: 10000 });
+    const fetchUrl = buildFetchUrl(url);
+    return axios.get(fetchUrl, { headers: { "User-Agent": USER_AGENT }, timeout: 20000 });
   });
   return queue;
 }
