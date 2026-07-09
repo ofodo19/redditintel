@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Signal Log</title>
+<style>
+  :root {
+    --paper: #e7e3d8;
+    --paper-card: #efece2;
+    --ink: #20241f;
+    --rule: #a8a190;
+    --rule-light: #c9c3b2;
+    --accent: #b5502d;
+    --accent-green: #4b6b4e;
+    --muted: #6b6558;
+    --font-display: "Courier New", "Courier", monospace;
+    --font-body: Georgia, "Times New Roman", serif;
+    --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--paper); color: var(--ink); font-family: var(--font-body); }
+  body {
+    background-image: radial-gradient(circle at 1px 1px, rgba(32,36,31,0.06) 1px, transparent 0);
+    background-size: 22px 22px;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  a { color: var(--accent); }
+  button, select, input, textarea { font-family: var(--font-mono); }
+
+  .masthead { padding: 1.75rem 1.25rem 1rem; border-bottom: 2px solid var(--ink); display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
+  .masthead__eyebrow { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.16em; text-transform: uppercase; color: var(--accent); margin: 0 0 0.35rem; }
+  .masthead__title { font-family: var(--font-display); font-size: 1.8rem; margin: 0; font-weight: bold; }
+  .masthead__sub { font-family: var(--font-mono); font-size: 0.72rem; color: var(--muted); margin: 0.5rem 0 0; line-height: 1.5; }
+  .gear { border: 1px solid var(--ink); background: transparent; color: var(--ink); width: 2.2rem; height: 2.2rem; flex-shrink: 0; cursor: pointer; font-size: 1rem; }
+
+  .settings { display: none; padding: 1rem 1.25rem; background: var(--paper-card); border-bottom: 1px dashed var(--rule); }
+  .settings.open { display: block; }
+  .settings .field { margin-bottom: 0.8rem; }
+  .settings label { display: block; font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.3rem; }
+  .settings input { width: 100%; border: 1px solid var(--ink); background: var(--paper); padding: 0.5rem 0.6rem; font-size: 0.85rem; }
+  .settings-save { padding: 0.5rem 1rem; background: var(--ink); color: var(--paper); border: none; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; cursor: pointer; }
+  .settings-note { font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); margin-top: 0.6rem; line-height: 1.5; }
+
+  .intake { padding: 1.25rem; border-bottom: 1px solid var(--rule); }
+  .intake__tab { display: inline-block; font-family: var(--font-mono); font-size: 0.64rem; letter-spacing: 0.12em; text-transform: uppercase; color: var(--paper); background: var(--ink); padding: 0.22rem 0.55rem; margin-bottom: 0.9rem; }
+
+  .country-row { margin-bottom: 0.9rem; }
+  .country-row label { display: block; font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.3rem; }
+  .country-row select { width: 100%; border: 1px solid var(--ink); background: var(--paper-card); color: var(--ink); font-size: 0.88rem; padding: 0.5rem 0.6rem; }
+  .country-row .field-hint { margin-top: 0.3rem; }
+
+  .mode-toggle { display: flex; gap: 0.35rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  .mode-toggle button { flex: 1 1 auto; min-width: 30%; padding: 0.5rem 0.4rem; font-size: 0.64rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); }
+  .mode-toggle button[data-active="true"] { background: var(--ink); color: var(--paper); }
+  .field { margin-bottom: 0.9rem; }
+  .field label { display: block; font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.3rem; }
+  .field input, .field select { width: 100%; border: 1px solid var(--ink); background: var(--paper-card); color: var(--ink); font-size: 0.88rem; padding: 0.5rem 0.6rem; }
+  .field-hint { font-family: var(--font-mono); font-size: 0.6rem; color: var(--muted); margin-top: 0.25rem; line-height: 1.5; }
+  .row2 { display: flex; gap: 0.6rem; }
+  .row2 > .field { flex: 1; }
+
+  .checkbox-row { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
+  .checkbox-row label { display: flex; align-items: center; gap: 0.35rem; font-size: 0.78rem; font-family: var(--font-mono); }
+
+  .advanced-toggle { width: 100%; text-align: left; padding: 0.5rem 0; background: none; border: none; color: var(--accent); font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; cursor: pointer; border-top: 1px dashed var(--rule); margin-top: 0.2rem; }
+  .advanced-fields { display: none; padding-top: 0.6rem; }
+  .advanced-fields.open { display: block; }
+
+  .submit-btn { width: 100%; padding: 0.65rem; background: var(--accent); color: var(--paper); border: 1px solid var(--accent); font-size: 0.75rem; letter-spacing: 0.08em; text-transform: uppercase; margin-top: 0.4rem; }
+  .submit-btn:disabled { opacity: 0.55; }
+
+  .launcher { padding: 1rem 1.25rem; border-bottom: 1px solid var(--rule); background: var(--paper-card); }
+  .launcher__title { font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.6rem; }
+  .launcher__buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .launcher__buttons button { flex: 1 1 auto; min-width: 22%; padding: 0.45rem 0.3rem; font-size: 0.68rem; letter-spacing: 0.03em; background: var(--paper); border: 1px solid var(--ink); color: var(--ink); cursor: pointer; }
+  .launcher__buttons button:hover { background: var(--ink); color: var(--paper); }
+  .launcher__note { font-family: var(--font-mono); font-size: 0.62rem; color: var(--muted); margin: 0.6rem 0 0; line-height: 1.5; }
+
+  .log { padding: 1.25rem 1.25rem 3rem; }
+  .log__status { font-family: var(--font-mono); font-size: 0.75rem; color: var(--muted); margin-bottom: 1rem; }
+  .log__status[data-error="true"] { color: var(--accent); }
+  .empty-state { font-family: var(--font-mono); font-size: 0.8rem; color: var(--muted); border: 1px dashed var(--rule); padding: 1.75rem; text-align: center; }
+
+  .source-header { font-family: var(--font-mono); font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: var(--accent); margin: 1.4rem 0 0.7rem; border-bottom: 1px solid var(--rule); padding-bottom: 0.3rem; }
+  .source-header:first-child { margin-top: 0; }
+
+  .entry { position: relative; background: var(--paper-card); border: 1px solid var(--rule); border-left: 3px solid var(--ink); padding: 1rem 1.1rem 1.1rem; margin-bottom: 1.1rem; }
+  .entry__stamp { position: absolute; top: -0.6rem; right: 1rem; font-family: var(--font-mono); font-size: 0.68rem; background: var(--paper); border: 1px dashed var(--accent-green); color: var(--accent-green); padding: 0.12rem 0.45rem; transform: rotate(-4deg); }
+  .entry__stamp[data-hot="true"] { border-color: var(--accent); color: var(--accent); }
+  .entry__meta { font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); margin-bottom: 0.35rem; }
+  .entry__posted { color: var(--accent-green); }
+  .entry__title { font-weight: bold; font-size: 1rem; line-height: 1.4; margin: 0 0 0.45rem; }
+  .entry__title a { color: var(--ink); text-decoration: none; }
+  .entry__footer { margin-top: 0.5rem; font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }
+  .entry__footer a { color: var(--accent); }
+  .entry__body { font-size: 0.88rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+  .comment { border-left: 2px solid var(--rule-light); padding-left: 0.85rem; margin-top: 0.7rem; }
+  .comment__meta { font-family: var(--font-mono); font-size: 0.63rem; color: var(--muted); }
+  .comment__body { font-size: 0.84rem; line-height: 1.5; margin: 0.15rem 0 0; white-space: pre-wrap; word-break: break-word; }
+
+  .mini-btn { border: 1px solid var(--muted); background: transparent; color: var(--muted); font-size: 0.62rem; letter-spacing: 0.04em; text-transform: uppercase; padding: 0.15rem 0.4rem; cursor: pointer; }
+  .mini-btn:hover { border-color: var(--ink); color: var(--ink); }
+  .mini-btn[data-done="true"] { border-color: var(--accent-green); color: var(--accent-green); }
+
+  .inline-link-copy { display: inline-block; margin-left: 0.2rem; font-size: 0.72em; cursor: pointer; color: var(--accent); border: 1px solid var(--accent); border-radius: 2px; padding: 0 0.25em; }
+  .inline-link-copy[data-done="true"] { color: var(--accent-green); border-color: var(--accent-green); }
+
+  .thread-links { margin-top: 0.8rem; border-top: 1px dashed var(--rule); padding-top: 0.6rem; }
+  .thread-links__title { font-family: var(--font-mono); font-size: 0.64rem; text-transform: uppercase; color: var(--muted); margin: 0 0 0.4rem; }
+  .thread-links ul { margin: 0; padding-left: 1.1rem; }
+  .thread-links li { font-size: 0.78rem; margin-bottom: 0.25rem; word-break: break-all; }
+</style>
+</head>
+<body>
+
+<header class="masthead">
+  <div>
+    <p class="masthead__eyebrow">Case File · Reddit Signal Log</p>
+    <h1 class="masthead__title">Signal Log</h1>
+    <p class="masthead__sub">Private build. Talks only to the server address you set below — no other network calls.</p>
+  </div>
+  <button class="gear" id="gearBtn" title="Settings">⚙</button>
+</header>
+
+<div class="settings" id="settingsPanel">
+  <div class="field">
+    <label for="apiBase">Server address</label>
+    <input id="apiBase" placeholder="https://your-app.onrender.com" />
+  </div>
+  <div class="field">
+    <label for="apiKey">API key</label>
+    <input id="apiKey" placeholder="matches an API_KEY on the server" type="password" />
+  </div>
+  <button class="settings-save" id="saveSettings">Save</button>
+  <p class="settings-note">Stored only in this device's local app storage.</p>
+</div>
+
+<aside class="intake">
+  <span class="intake__tab">Intake</span>
+
+  <div class="country-row">
+    <label for="countrySelect">Country / region</label>
+    <select id="countrySelect">
+      <option value="">Any / global</option>
+      <option value="us">United States</option>
+      <option value="ca">Canada</option>
+      <option value="gb">United Kingdom</option>
+      <option value="au">Australia</option>
+    </select>
+    <p class="field-hint">
+      Scopes Web results to that country and swaps in that country's Craigslist
+      cities. Reddit search has no reliable country filter, so it's unaffected.
+    </p>
+  </div>
+
+  <div class="mode-toggle">
+    <button data-mode="subreddit" data-active="false">Subreddit</button>
+    <button data-mode="search" data-active="true">Reddit Search</button>
+    <button data-mode="craigslist" data-active="false">Craigslist</button>
+    <button data-mode="web" data-active="false">Web</button>
+    <button data-mode="combined" data-active="false">All Sources</button>
+  </div>
+
+  <!-- SUBREDDIT -->
+  <div id="subredditFields" style="display:none">
+    <div class="field">
+      <label for="subInput">Subreddit</label>
+      <input id="subInput" value="webdev" />
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label for="subSort">Sort</label>
+        <select id="subSort">
+          <option value="hot">hot</option>
+          <option value="new">new</option>
+          <option value="top">top</option>
+          <option value="rising">rising</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="subTime">Time range</label>
+        <select id="subTime">
+          <option value="">any time</option>
+          <option value="hour">past hour</option>
+          <option value="day">past 24h</option>
+          <option value="week">past week</option>
+          <option value="month">past month</option>
+          <option value="year">past year</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <!-- REDDIT SEARCH -->
+  <div id="searchFields">
+    <div class="field">
+      <label for="queryInput">Query</label>
+      <input id="queryInput" placeholder="e.g. survey OR study" />
+      <p class="field-hint">Combined with any Advanced filters below.</p>
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label for="searchSort">Sort</label>
+        <select id="searchSort">
+          <option value="new">new first</option>
+          <option value="relevance">relevance</option>
+          <option value="top">top</option>
+          <option value="comments">most comments</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="searchTime">Time range</label>
+        <select id="searchTime">
+          <option value="">any time</option>
+          <option value="hour">past hour</option>
+          <option value="day">past 24h</option>
+          <option value="week">past week</option>
+          <option value="month">past month</option>
+          <option value="year">past year</option>
+        </select>
+      </div>
+    </div>
+
+    <button class="advanced-toggle" id="advancedToggle" type="button">Advanced filters ▾</button>
+    <div class="advanced-fields" id="advancedFields">
+      <div class="field">
+        <label for="mustField">Must include (AND) — comma separated</label>
+        <input id="mustField" placeholder="e.g. remote, participants" />
+      </div>
+      <div class="field">
+        <label for="orField">Any of these (OR) — comma separated</label>
+        <input id="orField" placeholder="e.g. survey, study, focus group" />
+      </div>
+      <div class="field">
+        <label for="ignoreField">Ignore (exclude) — comma separated</label>
+        <input id="ignoreField" placeholder="e.g. paid, giveaway" />
+      </div>
+      <p class="field-hint">Compiled into Reddit's search syntax: (a OR b) AND c -d</p>
+    </div>
+  </div>
+
+  <!-- CRAIGSLIST -->
+  <div id="craigslistFields" style="display:none">
+    <div class="field">
+      <label for="clQuery">Query</label>
+      <input id="clQuery" placeholder="e.g. research study OR focus group" />
+    </div>
+    <div class="row2">
+      <div class="field">
+        <label for="clCity">City subdomain(s)</label>
+        <input id="clCity" placeholder="e.g. newyork,sfbay,losangeles" value="newyork" />
+      </div>
+      <div class="field">
+        <label for="clCategory">Category code(s)</label>
+        <input id="clCategory" placeholder="etc,ggg" value="etc,ggg" />
+      </div>
+    </div>
+    <p class="field-hint">
+      "etc" (Jobs → Et Cetera) and "ggg" (Gigs) are the two sections research
+      studies/focus groups are most commonly posted under. Comma-separate
+      multiple cities or categories to search them all in one go. Changing
+      the Country above will refill the city list for you.
+    </p>
+  </div>
+
+  <!-- GENERAL WEB -->
+  <div id="webFields" style="display:none">
+    <div class="field">
+      <label for="webQuery">Query</label>
+      <input id="webQuery" placeholder="e.g. paid focus group participants needed" />
+    </div>
+    <div class="field">
+      <label for="webSitePreset">Scope</label>
+      <select id="webSitePreset">
+        <option value="broad" selected>Research recruitment sites (deep, recommended)</option>
+        <option value="edu">University sites (.edu) only</option>
+        <option value="">Any web (no scope)</option>
+        <option value="craigslist.org">Craigslist (all cities at once)</option>
+        <option value="surveycircle.com">SurveyCircle only</option>
+        <option value="callforparticipants.com">CallForParticipants only</option>
+        <option value="custom">Custom domain…</option>
+      </select>
+      <p class="field-hint">
+        "Deep" scope searches across university subject-pool pages plus the
+        main dedicated recruitment platforms (SurveyCircle, CallForParticipants,
+        FindParticipants, Prolific, Respondent.io, r/SampleSize) in one query —
+        this is usually where the most relevant results come from.
+      </p>
+    </div>
+    <div class="field" id="webCustomSiteField" style="display:none">
+      <label for="webCustomSite">Custom domain</label>
+      <input id="webCustomSite" placeholder="e.g. reddit.com" />
+    </div>
+  </div>
+
+  <!-- ALL SOURCES (COMBINED) -->
+  <div id="combinedFields" style="display:none">
+    <div class="field">
+      <label for="combQuery">Query</label>
+      <input id="combQuery" placeholder="e.g. survey OR study OR focus group" />
+    </div>
+    <div class="checkbox-row">
+      <label><input type="checkbox" id="combReddit" checked /> Reddit</label>
+      <label><input type="checkbox" id="combCraigslist" checked /> Craigslist</label>
+      <label><input type="checkbox" id="combWeb" checked /> Web</label>
+    </div>
+    <p class="field-hint">
+      One query, searched across all checked sources at once, grouped by
+      source below. Reddit results here are summary-only (no inline thread
+      expand) — switch to Reddit Search mode to open a thread. Craigslist
+      uses the city/category set in the Craigslist tab; Web uses the scope
+      set in the Web tab.
+    </p>
+  </div>
+
+  <div class="field">
+    <label for="limitInput">Entries</label>
+    <select id="limitInput">
+      <option value="10">10</option>
+      <option value="15" selected>15</option>
+      <option value="25">25</option>
+      <option value="50">50</option>
+    </select>
+  </div>
+
+  <button class="submit-btn" id="fetchBtn">Fetch entries</button>
+</aside>
+
+<div class="launcher">
+  <p class="launcher__title">Also search directly on (opens real site, carries your query):</p>
+  <div class="launcher__buttons">
+    <button type="button" data-platform="x">X ↗</button>
+    <button type="button" data-platform="linkedin">LinkedIn ↗</button>
+    <button type="button" data-platform="facebook">Facebook ↗</button>
+    <button type="button" data-platform="discord">Discord ↗</button>
+  </div>
+  <p class="launcher__note">
+    These four aren't fetched into the app — X, LinkedIn, and Facebook require
+    a logged-in session for most content, and scraping that is a much bigger
+    ToS/legal step up from Reddit's public pages (see earlier notes). Instead,
+    these buttons open each platform's own real search page in your browser
+    with your current query already filled in. Discord has no public
+    full-text search — this opens its public server directory search instead,
+    useful for finding study/research communities.
+  </p>
+</div>
+
+<main class="log">
+  <p class="log__status" id="statusLine">Loading default search…</p>
+  <div id="results"></div>
+</main>
+
+<script>
+(function () {
+  var mode = "search";
+  var lastOpenPermalink = null;
+
+  var COUNTRY_MAP = {
+    "": { gl: "", cities: "" },
+    us: { gl: "us", cities: "newyork,losangeles,chicago" },
+    ca: { gl: "ca", cities: "toronto,vancouver,montreal" },
+    gb: { gl: "gb", cities: "london" },
+    au: { gl: "au", cities: "sydney,melbourne,brisbane" },
+  };
+
+  var WEB_FILTERS = {
+    broad: "(site:surveycircle.com OR site:callforparticipants.com OR site:findparticipants.com OR site:prolific.co OR site:respondent.io OR site:edu OR site:reddit.com/r/SampleSize)",
+    edu: "site:edu",
+    "": "",
+    "craigslist.org": "site:craigslist.org",
+    "surveycircle.com": "site:surveycircle.com",
+    "callforparticipants.com": "site:callforparticipants.com",
+  };
+
+  var els = {
+    gearBtn: document.getElementById("gearBtn"),
+    settingsPanel: document.getElementById("settingsPanel"),
+    apiBase: document.getElementById("apiBase"),
+    apiKey: document.getElementById("apiKey"),
+    saveSettings: document.getElementById("saveSettings"),
+    countrySelect: document.getElementById("countrySelect"),
+
+    subredditFields: document.getElementById("subredditFields"),
+    searchFields: document.getElementById("searchFields"),
+    craigslistFields: document.getElementById("craigslistFields"),
+    webFields: document.getElementById("webFields"),
+    combinedFields: document.getElementById("combinedFields"),
+
+    subInput: document.getElementById("subInput"),
+    subSort: document.getElementById("subSort"),
+    subTime: document.getElementById("subTime"),
+
+    queryInput: document.getElementById("queryInput"),
+    searchSort: document.getElementById("searchSort"),
+    searchTime: document.getElementById("searchTime"),
+    advancedToggle: document.getElementById("advancedToggle"),
+    advancedFields: document.getElementById("advancedFields"),
+    mustField: document.getElementById("mustField"),
+    orField: document.getElementById("orField"),
+    ignoreField: document.getElementById("ignoreField"),
+
+    clQuery: document.getElementById("clQuery"),
+    clCity: document.getElementById("clCity"),
+    clCategory: document.getElementById("clCategory"),
+
+    webQuery: document.getElementById("webQuery"),
+    webSitePreset: document.getElementById("webSitePreset"),
+    webCustomSiteField: document.getElementById("webCustomSiteField"),
+    webCustomSite: document.getElementById("webCustomSite"),
+
+    combQuery: document.getElementById("combQuery"),
+    combReddit: document.getElementById("combReddit"),
+    combCraigslist: document.getElementById("combCraigslist"),
+    combWeb: document.getElementById("combWeb"),
+
+    limitInput: document.getElementById("limitInput"),
+    fetchBtn: document.getElementById("fetchBtn"),
+    statusLine: document.getElementById("statusLine"),
+    results: document.getElementById("results"),
+  };
+
+  var allFieldGroups = [els.subredditFields, els.searchFields, els.craigslistFields, els.webFields, els.combinedFields];
+
+  // ---- settings persistence -------------------------------------------
+  els.apiBase.value = localStorage.getItem("signalLogApiBase") || "";
+  els.apiKey.value = localStorage.getItem("signalLogApiKey") || "";
+
+  els.gearBtn.addEventListener("click", function () {
+    els.settingsPanel.classList.toggle("open");
+  });
+  els.saveSettings.addEventListener("click", function () {
+    localStorage.setItem("signalLogApiBase", els.apiBase.value.trim());
+    localStorage.setItem("signalLogApiKey", els.apiKey.value.trim());
+    els.settingsPanel.classList.remove("open");
+    els.statusLine.textContent = "Settings saved.";
+  });
+
+  // ---- country -------------------------------------------------------------
+  els.countrySelect.addEventListener("change", function () {
+    var entry = COUNTRY_MAP[els.countrySelect.value] || COUNTRY_MAP[""];
+    if (entry.cities) els.clCity.value = entry.cities;
+  });
+
+  // ---- mode toggle -------------------------------------------------------
+  document.querySelectorAll(".mode-toggle button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      mode = btn.getAttribute("data-mode");
+      document.querySelectorAll(".mode-toggle button").forEach(function (b) {
+        b.setAttribute("data-active", b === btn ? "true" : "false");
+      });
+      allFieldGroups.forEach(function (g) { g.style.display = "none"; });
+      if (mode === "subreddit") els.subredditFields.style.display = "block";
+      if (mode === "search") els.searchFields.style.display = "block";
+      if (mode === "craigslist") els.craigslistFields.style.display = "block";
+      if (mode === "web") els.webFields.style.display = "block";
+      if (mode === "combined") els.combinedFields.style.display = "block";
+    });
+  });
+
+  els.advancedToggle.addEventListener("click", function () {
+    els.advancedFields.classList.toggle("open");
+    els.advancedToggle.textContent = els.advancedFields.classList.contains("open")
+      ? "Advanced filters ▴" : "Advanced filters ▾";
+  });
+
+  els.webSitePreset.addEventListener("change", function () {
+    els.webCustomSiteField.style.display = els.webSitePreset.value === "custom" ? "block" : "none";
+  });
+
+  function currentWebFilter() {
+    if (els.webSitePreset.value === "custom") {
+      var d = els.webCustomSite.value.trim();
+      return d ? "site:" + d : "";
+    }
+    return WEB_FILTERS[els.webSitePreset.value] || "";
+  }
+
+  // ---- query builder (Reddit search) --------------------------------------
+  function splitList(str) {
+    return (str || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+  }
+  function quoteIfPhrase(term) {
+    return term.indexOf(" ") > -1 ? '"' + term + '"' : term;
+  }
+  function buildRedditQuery() {
+    var base = els.queryInput.value.trim();
+    var must = splitList(els.mustField.value);
+    var orList = splitList(els.orField.value);
+    var ignore = splitList(els.ignoreField.value);
+    var clauses = [];
+    if (base) clauses.push(base);
+    if (orList.length) clauses.push("(" + orList.map(quoteIfPhrase).join(" OR ") + ")");
+    if (must.length) clauses.push(must.map(quoteIfPhrase).join(" AND "));
+    var query = clauses.join(" AND ");
+    ignore.forEach(function (term) { query += " -" + quoteIfPhrase(term); });
+    return query.trim();
+  }
+
+  // ---- helpers -----------------------------------------------------------
+  function apiFetch(path) {
+    var base = localStorage.getItem("signalLogApiBase");
+    if (!base) return Promise.reject(new Error("No server address set — open ⚙ settings first."));
+    var key = localStorage.getItem("signalLogApiKey") || "";
+    return fetch(base.replace(/\/$/, "") + path, { headers: key ? { "x-api-key": key } : {} })
+      .then(function (res) {
+        return res.json().then(function (data) {
+          if (!res.ok) throw new Error(data.error || "request failed");
+          return data;
+        });
+      });
+  }
+
+  function timeAgo(unixSeconds) {
+    if (!unixSeconds) return "";
+    var diff = Date.now() / 1000 - unixSeconds;
+    var units = [["y", 31536000], ["mo", 2592000], ["d", 86400], ["h", 3600], ["m", 60]];
+    for (var i = 0; i < units.length; i++) {
+      var val = Math.floor(diff / units[i][1]);
+      if (val >= 1) return val + units[i][0] + " ago";
+    }
+    return "just now";
+  }
+
+  // Accepts an ISO/RFC-822 date string, a relative phrase already ("2 days
+  // ago"), or null/empty — returns the best human string we can, or null.
+  function formatPosted(raw) {
+    if (!raw) return null;
+    if (/ago$/i.test(raw.trim())) return raw.trim();
+    var d = new Date(raw);
+    if (!isNaN(d.getTime())) return timeAgo(d.getTime() / 1000);
+    return null;
+  }
+
+  var URL_RE = /(https?:\/\/[^\s<>"']+)/g;
+
+  function extractUrls(text) {
+    var urls = []; var match;
+    URL_RE.lastIndex = 0;
+    while ((match = URL_RE.exec(text || ""))) urls.push(match[0].replace(/[.,;:)]+$/, ""));
+    return urls;
+  }
+
+  function linkifyInto(container, text) {
+    text = text || "";
+    var lastIndex = 0; var match; var foundAny = false;
+    URL_RE.lastIndex = 0;
+    while ((match = URL_RE.exec(text))) {
+      foundAny = true;
+      var before = text.slice(lastIndex, match.index);
+      if (before) container.appendChild(document.createTextNode(before));
+      var url = match[0].replace(/[.,;:)]+$/, "");
+      var a = document.createElement("a");
+      a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = url;
+      container.appendChild(a);
+      var copyIcon = document.createElement("span");
+      copyIcon.className = "inline-link-copy";
+      copyIcon.textContent = "⧉"; copyIcon.title = "Copy this link";
+      copyIcon.addEventListener("click", function (u, iconEl) {
+        return function (e) {
+          e.preventDefault();
+          copyText(u).then(function () {
+            iconEl.setAttribute("data-done", "true");
+            setTimeout(function () { iconEl.removeAttribute("data-done"); }, 1200);
+          });
+        };
+      }(url, copyIcon));
+      container.appendChild(copyIcon);
+      lastIndex = match.index + match[0].length;
+    }
+    var rest = text.slice(lastIndex);
+    if (rest) container.appendChild(document.createTextNode(rest));
+    if (!foundAny) container.textContent = text;
+  }
+
+  function copyText(str) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(str);
+    }
+    return new Promise(function (resolve) {
+      var ta = document.createElement("textarea");
+      ta.value = str; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.focus(); ta.select();
+      try { document.execCommand("copy"); } catch (e) {}
+      document.body.removeChild(ta);
+      resolve();
+    });
+  }
+
+  function makeCopyButton(label, getText) {
+    var btn = document.createElement("button");
+    btn.className = "mini-btn"; btn.type = "button"; btn.textContent = label;
+    btn.addEventListener("click", function () {
+      copyText(getText()).then(function () {
+        btn.setAttribute("data-done", "true");
+        var original = label; btn.textContent = "Copied";
+        setTimeout(function () { btn.removeAttribute("data-done"); btn.textContent = original; }, 1200);
+      });
+    });
+    return btn;
+  }
+
+  function makeExternalLink(url, label) {
+    var a = document.createElement("a");
+    a.href = url; a.target = "_blank"; a.rel = "noopener";
+    a.textContent = label || "View source ↗";
+    return a;
+  }
+
+  function renderComment(c, urlBucket) {
+    var el = document.createElement("div");
+    el.className = "comment";
+    var meta = document.createElement("div");
+    meta.className = "comment__meta";
+    meta.textContent = "u/" + (c.author || "[deleted]") + " · " + c.score + " pts";
+    var body = document.createElement("p");
+    body.className = "comment__body";
+    linkifyInto(body, c.body || "");
+    extractUrls(c.body).forEach(function (u) { urlBucket.push(u); });
+    el.appendChild(meta); el.appendChild(body);
+    (c.replies || []).forEach(function (r) { el.appendChild(renderComment(r, urlBucket)); });
+    return el;
+  }
+
+  // ---- Reddit rendering (with expandable thread) --------------------------
+  function renderRedditEntries(list) {
+    els.results.innerHTML = "";
+    if (!list.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty-state"; empty.textContent = "No entries. Try a different query.";
+      els.results.appendChild(empty); return;
+    }
+    list.forEach(function (entry, i) {
+      var article = document.createElement("article");
+      article.className = "entry";
+
+      var stamp = document.createElement("span");
+      stamp.className = "entry__stamp";
+      stamp.setAttribute("data-hot", entry.score > 500 ? "true" : "false");
+      stamp.textContent = entry.score + " pts";
+
+      var permalink = entry.permalink && entry.permalink.indexOf("http") === 0 ? entry.permalink : "https://www.reddit.com" + entry.permalink;
+
+      var meta = document.createElement("div");
+      meta.className = "entry__meta";
+      var postedStr = entry.createdUtc ? timeAgo(entry.createdUtc) : null;
+      meta.textContent = "#" + String(i + 1).padStart(4, "0") + " · r/" + entry.subreddit +
+        " · u/" + (entry.author || "[deleted]");
+      if (postedStr) {
+        meta.appendChild(document.createTextNode(" · "));
+        var postedSpan = document.createElement("span");
+        postedSpan.className = "entry__posted";
+        postedSpan.textContent = "posted " + postedStr;
+        meta.appendChild(postedSpan);
+      }
+
+      var title = document.createElement("h2");
+      title.className = "entry__title";
+      var link = document.createElement("a");
+      link.href = "#"; link.textContent = entry.title;
+      title.appendChild(link);
+
+      var footer = document.createElement("div");
+      footer.className = "entry__footer";
+      footer.appendChild(document.createTextNode(entry.numComments + " comments"));
+      footer.appendChild(makeExternalLink(permalink, "View on Reddit ↗"));
+
+      var threadBox = document.createElement("div");
+
+      footer.appendChild(makeCopyButton("Copy title+link", function () {
+        return entry.title + "\n" + permalink;
+      }));
+
+      var copyBodyBtn = null, copyLinksBtn = null;
+
+      link.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (lastOpenPermalink === entry.permalink) { threadBox.innerHTML = ""; lastOpenPermalink = null; return; }
+        lastOpenPermalink = entry.permalink;
+        threadBox.innerHTML = '<p class="entry__body">Loading thread…</p>';
+        apiFetch("/api/post?url=" + encodeURIComponent(entry.permalink))
+          .then(function (post) {
+            threadBox.innerHTML = "";
+            var allUrls = []; var fullTextParts = [entry.title];
+            if (post.selftext) {
+              var body = document.createElement("p"); body.className = "entry__body";
+              linkifyInto(body, post.selftext);
+              extractUrls(post.selftext).forEach(function (u) { allUrls.push(u); });
+              threadBox.appendChild(body); fullTextParts.push(post.selftext);
+            }
+            (post.comments || []).forEach(function (c) { threadBox.appendChild(renderComment(c, allUrls)); });
+
+            if (!copyBodyBtn) {
+              copyBodyBtn = makeCopyButton("Copy full text", function () {
+                var text = fullTextParts.join("\n\n");
+                (post.comments || []).forEach(function collectText(c) {
+                  text += "\n\n— " + (c.author || "[deleted]") + ": " + c.body;
+                  (c.replies || []).forEach(collectText);
+                });
+                return text;
+              });
+              footer.appendChild(copyBodyBtn);
+            }
+            if (allUrls.length && !copyLinksBtn) {
+              copyLinksBtn = makeCopyButton("Copy all links (" + allUrls.length + ")", function () { return allUrls.join("\n"); });
+              footer.appendChild(copyLinksBtn);
+              var linksBox = document.createElement("div"); linksBox.className = "thread-links";
+              var lt = document.createElement("p"); lt.className = "thread-links__title";
+              lt.textContent = "Extracted links (" + allUrls.length + ")";
+              var ul = document.createElement("ul");
+              allUrls.forEach(function (u) {
+                var li = document.createElement("li");
+                var a = document.createElement("a"); a.href = u; a.target = "_blank"; a.rel = "noopener"; a.textContent = u;
+                li.appendChild(a); ul.appendChild(li);
+              });
+              linksBox.appendChild(lt); linksBox.appendChild(ul);
+              threadBox.appendChild(linksBox);
+            }
+          })
+          .catch(function (err) { threadBox.innerHTML = '<p class="entry__body">Could not load thread: ' + err.message + "</p>"; });
+      });
+
+      article.appendChild(stamp); article.appendChild(meta); article.appendChild(title);
+      article.appendChild(footer); article.appendChild(threadBox);
+      els.results.appendChild(article);
+    });
+  }
+
+  // ---- Simple rendering for Craigslist / Web (content already complete) --
+  function renderSimpleEntries(list, opts) {
+    els.results.innerHTML = "";
+    if (!list.length) {
+      var empty = document.createElement("div");
+      empty.className = "empty-state"; empty.textContent = "No entries. Try a different query.";
+      els.results.appendChild(empty); return;
+    }
+    list.forEach(function (item, i) {
+      els.results.appendChild(buildSimpleCard(item, i, opts));
+    });
+  }
+
+  function buildSimpleCard(item, i, opts) {
+    var article = document.createElement("article");
+    article.className = "entry";
+
+    var meta = document.createElement("div");
+    meta.className = "entry__meta";
+    var metaText = "#" + String(i + 1).padStart(4, "0") + " · " + opts.metaFor(item);
+    meta.textContent = metaText;
+    var posted = opts.postedFor ? opts.postedFor(item) : null;
+    if (posted) {
+      meta.appendChild(document.createTextNode(" · "));
+      var postedSpan = document.createElement("span");
+      postedSpan.className = "entry__posted";
+      postedSpan.textContent = "posted " + posted;
+      meta.appendChild(postedSpan);
+    }
+
+    var title = document.createElement("h2");
+    title.className = "entry__title";
+    var link = document.createElement("a");
+    link.href = item.link || "#"; link.target = "_blank"; link.rel = "noopener";
+    link.textContent = item.title || "(untitled)";
+    title.appendChild(link);
+
+    var bodyText = opts.bodyFor(item);
+    var body = document.createElement("p");
+    body.className = "entry__body";
+    linkifyInto(body, bodyText);
+    var urls = extractUrls(bodyText);
+
+    var footer = document.createElement("div");
+    footer.className = "entry__footer";
+    footer.appendChild(makeExternalLink(item.link || "#", "View source ↗"));
+    footer.appendChild(makeCopyButton("Copy title+link", function () {
+      return (item.title || "") + "\n" + (item.link || "");
+    }));
+    footer.appendChild(makeCopyButton("Copy full text", function () {
+      return (item.title || "") + "\n\n" + bodyText + "\n\n" + (item.link || "");
+    }));
+    if (urls.length) {
+      footer.appendChild(makeCopyButton("Copy all links (" + urls.length + ")", function () { return urls.join("\n"); }));
+    }
+
+    article.appendChild(meta); article.appendChild(title); article.appendChild(body); article.appendChild(footer);
+    return article;
+  }
+
+  // ---- Combined (multi-source) rendering ----------------------------------
+  function renderCombinedResults(groups) {
+    els.results.innerHTML = "";
+    var anyResults = groups.some(function (g) { return g.list.length > 0; });
+    if (!anyResults) {
+      var empty = document.createElement("div");
+      empty.className = "empty-state"; empty.textContent = "No entries from any selected source. Try a different query.";
+      els.results.appendChild(empty); return;
+    }
+    groups.forEach(function (g) {
+      if (!g.list.length) return;
+      var header = document.createElement("div");
+      header.className = "source-header";
+      header.textContent = g.label + " (" + g.list.length + ")";
+      els.results.appendChild(header);
+      g.list.forEach(function (item, i) {
+        els.results.appendChild(buildSimpleCard(item, i, g.opts));
+      });
+    });
+  }
+
+  function runFetch() {
+    els.fetchBtn.disabled = true; els.fetchBtn.textContent = "Pulling…";
+    els.statusLine.setAttribute("data-error", "false"); els.statusLine.textContent = "Fetching…";
+    lastOpenPermalink = null;
+    var limit = els.limitInput.value;
+    var country = COUNTRY_MAP[els.countrySelect.value] || COUNTRY_MAP[""];
+    var p;
+
+    if (mode === "subreddit") {
+      var sub = els.subInput.value.trim().replace(/^r\//, "");
+      var sort = els.subSort.value, t = els.subTime.value;
+      p = apiFetch("/api/subreddit/" + encodeURIComponent(sub) + "?sort=" + sort + "&limit=" + limit + (t ? "&t=" + t : ""))
+        .then(function (data) { return { kind: "reddit", list: data.posts }; });
+
+    } else if (mode === "search") {
+      var q = buildRedditQuery();
+      if (!q) return failEarly("Enter a query or an Advanced filter first.");
+      var sort2 = els.searchSort.value, t2 = els.searchTime.value;
+      p = apiFetch("/api/search?q=" + encodeURIComponent(q) + "&sort=" + sort2 + "&limit=" + limit + (t2 ? "&t=" + t2 : ""))
+        .then(function (data) { return { kind: "reddit", list: data.results }; });
+
+    } else if (mode === "craigslist") {
+      var clq = els.clQuery.value.trim();
+      if (!clq) return failEarly("Enter a query first.");
+      var city = els.clCity.value.trim() || "newyork";
+      var category = els.clCategory.value.trim() || "etc,ggg";
+      p = apiFetch("/api/craigslist?city=" + encodeURIComponent(city) + "&category=" + encodeURIComponent(category) + "&q=" + encodeURIComponent(clq) + "&limit=" + limit)
+        .then(function (data) { return { kind: "craigslist", list: data.results }; });
+
+    } else if (mode === "web") {
+      var wq = els.webQuery.value.trim();
+      if (!wq) return failEarly("Enter a query first.");
+      var filter = currentWebFilter();
+      p = apiFetch("/api/websearch?q=" + encodeURIComponent(wq) + (filter ? "&filter=" + encodeURIComponent(filter) : "") + (country.gl ? "&gl=" + country.gl : "") + "&num=" + limit)
+        .then(function (data) { return { kind: "web", list: data.results }; });
+
+    } else if (mode === "combined") {
+      var cq = els.combQuery.value.trim();
+      if (!cq) return failEarly("Enter a query first.");
+      var tasks = [];
+      if (els.combReddit.checked) {
+        tasks.push(
+          apiFetch("/api/search?q=" + encodeURIComponent(cq) + "&sort=new&limit=" + limit)
+            .then(function (data) { return { label: "Reddit", list: data.results, opts: {
+              metaFor: function (item) { return "r/" + item.subreddit + " · u/" + (item.author || "[deleted]") + " · " + item.score + " pts, " + item.numComments + " comments"; },
+              bodyFor: function () { return ""; },
+              postedFor: function (item) { return item.createdUtc ? timeAgo(item.createdUtc) : null; },
+            }, normalize: function (data2) {
+              return data2.map(function (item) {
+                item.link = item.permalink && item.permalink.indexOf("http") === 0 ? item.permalink : "https://www.reddit.com" + item.permalink;
+                return item;
+              });
+            } }; })
+            .catch(function (err) { return { label: "Reddit", list: [], error: err.message }; })
+        );
+      }
+      if (els.combCraigslist.checked) {
+        var ccity = els.clCity.value.trim() || "newyork";
+        var ccat = els.clCategory.value.trim() || "etc,ggg";
+        tasks.push(
+          apiFetch("/api/craigslist?city=" + encodeURIComponent(ccity) + "&category=" + encodeURIComponent(ccat) + "&q=" + encodeURIComponent(cq) + "&limit=" + limit)
+            .then(function (data) { return { label: "Craigslist", list: data.results, opts: {
+              metaFor: function (item) { return item.city + "/" + item.category; },
+              bodyFor: function (item) { return item.description || ""; },
+              postedFor: function (item) { return formatPosted(item.pubDate); },
+            } }; })
+            .catch(function (err) { return { label: "Craigslist", list: [], error: err.message }; })
+        );
+      }
+      if (els.combWeb.checked) {
+        var cfilter = currentWebFilter();
+        tasks.push(
+          apiFetch("/api/websearch?q=" + encodeURIComponent(cq) + (cfilter ? "&filter=" + encodeURIComponent(cfilter) : "") + (country.gl ? "&gl=" + country.gl : "") + "&num=" + limit)
+            .then(function (data) { return { label: "Web", list: data.results, opts: {
+              metaFor: function (item) { return item.source; },
+              bodyFor: function (item) { return item.snippet || ""; },
+              postedFor: function (item) { return formatPosted(item.date); },
+            } }; })
+            .catch(function (err) { return { label: "Web", list: [], error: err.message }; })
+        );
+      }
+      if (!tasks.length) return failEarly("Check at least one source.");
+      p = Promise.all(tasks).then(function (groups) { return { kind: "combined", groups: groups }; });
+    }
+
+    p.then(function (result) {
+      if (result.kind === "reddit") {
+        renderRedditEntries(result.list);
+        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+      } else if (result.kind === "craigslist") {
+        renderSimpleEntries(result.list, {
+          metaFor: function (item) { return item.city + "/" + item.category + (item._error ? " · ERROR" : ""); },
+          bodyFor: function (item) { return item.description || ""; },
+          postedFor: function (item) { return formatPosted(item.pubDate); },
+        });
+        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+      } else if (result.kind === "web") {
+        renderSimpleEntries(result.list, {
+          metaFor: function (item) { return item.source; },
+          bodyFor: function (item) { return item.snippet || ""; },
+          postedFor: function (item) { return formatPosted(item.date); },
+        });
+        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+      } else if (result.kind === "combined") {
+        renderCombinedResults(result.groups);
+        var total = result.groups.reduce(function (sum, g) { return sum + g.list.length; }, 0);
+        var errored = result.groups.filter(function (g) { return g.error; }).map(function (g) { return g.label; });
+        els.statusLine.setAttribute("data-error", errored.length ? "true" : "false");
+        els.statusLine.textContent = total + " total entries across " + result.groups.length + " source(s)" +
+          (errored.length ? " — issue with: " + errored.join(", ") : "");
+      }
+    }).catch(function (err) {
+      els.results.innerHTML = "";
+      els.statusLine.setAttribute("data-error", "true");
+      els.statusLine.textContent = "✕ " + err.message;
+    }).finally(function () {
+      els.fetchBtn.disabled = false; els.fetchBtn.textContent = "Fetch entries";
+    });
+
+    function failEarly(msg) {
+      els.statusLine.setAttribute("data-error", "true");
+      els.statusLine.textContent = "✕ " + msg;
+      els.fetchBtn.disabled = false; els.fetchBtn.textContent = "Fetch entries";
+    }
+  }
+
+  els.fetchBtn.addEventListener("click", runFetch);
+
+  // ---- launcher (X / LinkedIn / Facebook / Discord) ------------------------
+  function currentQueryText() {
+    if (mode === "subreddit") return els.subInput.value.trim();
+    if (mode === "search") return buildRedditQuery() || els.queryInput.value.trim();
+    if (mode === "craigslist") return els.clQuery.value.trim();
+    if (mode === "web") return els.webQuery.value.trim();
+    if (mode === "combined") return els.combQuery.value.trim();
+    return "";
+  }
+
+  var LAUNCHER_URLS = {
+    x: function (q) { return "https://x.com/search?q=" + encodeURIComponent(q) + "&src=typed_query&f=live"; },
+    linkedin: function (q) { return "https://www.linkedin.com/search/results/content/?keywords=" + encodeURIComponent(q); },
+    facebook: function (q) { return "https://www.facebook.com/search/top?q=" + encodeURIComponent(q); },
+    discord: function (q) { return "https://discord.com/servers?query=" + encodeURIComponent(q); },
+  };
+
+  document.querySelectorAll(".launcher__buttons button").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var q = currentQueryText();
+      if (!q) {
+        els.statusLine.setAttribute("data-error", "true");
+        els.statusLine.textContent = "✕ Type a query first, then tap a launcher button.";
+        return;
+      }
+      var platform = btn.getAttribute("data-platform");
+      window.open(LAUNCHER_URLS[platform](q), "_blank");
+    });
+  });
+
+  // ---- default startup query (Reddit search, as before) --------------------
+  els.orField.value = "survey, study, focus group";
+  els.searchSort.value = "new";
+  if (localStorage.getItem("signalLogApiBase")) {
+    runFetch();
+  } else {
+    els.statusLine.textContent = "Set your server address in ⚙ settings, then tap Fetch entries.";
+  }
+})();
+</script>
+</body>
+</html>
