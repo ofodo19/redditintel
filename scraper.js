@@ -1,53 +1,21 @@
-import axios from "axios";
 import * as cheerio from "cheerio";
+import { fetchWithRetry } from "./proxy.js";
 
 const BASE_URL = "https://old.reddit.com";
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set a real contact
 const MIN_REQUEST_GAP_MS = 1500;
 const CACHE_TTL_MS = 60 * 1000;
-const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS) || 25000;
-
-// -----------------------------------------------------------------------
-// Optional: route requests through a scraping-proxy service instead of
-// hitting Reddit directly from Render's IP. Set PROXY_API_KEY as an env
-// var on Render to turn this on; leave it unset to fetch directly.
-//
-// If your provider's free tier has its own short internal timeout (this is
-// the likely cause of "timeout of 2000ms exceeded" errors), check their
-// docs for a timeout/render query param and set PROXY_EXTRA_PARAMS on
-// Render to whatever they call it, e.g. "timeout=15000" or "render=false".
-const PROXY_API_KEY = process.env.PROXY_API_KEY;
-const PROXY_BASE = process.env.PROXY_BASE || "https://api.scraperapi.com/";
-const PROXY_EXTRA_PARAMS = process.env.PROXY_EXTRA_PARAMS || "";
-
-function buildFetchUrl(targetUrl) {
-  if (!PROXY_API_KEY) return targetUrl;
-  let proxyUrl = `${PROXY_BASE}?api_key=${PROXY_API_KEY}&url=${encodeURIComponent(targetUrl)}`;
-  if (PROXY_EXTRA_PARAMS) proxyUrl += `&${PROXY_EXTRA_PARAMS}`;
-  return proxyUrl;
-}
 
 let lastRequestAt = 0;
 let queue = Promise.resolve();
 const cache = new Map();
-
-async function rawGet(url) {
-  const fetchUrl = buildFetchUrl(url);
-  return axios.get(fetchUrl, { headers: { "User-Agent": USER_AGENT }, timeout: REQUEST_TIMEOUT_MS });
-}
 
 function throttledGet(url) {
   queue = queue.then(async () => {
     const wait = Math.max(0, lastRequestAt + MIN_REQUEST_GAP_MS - Date.now());
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastRequestAt = Date.now();
-    try {
-      return await rawGet(url);
-    } catch (err) {
-      // One automatic retry — covers transient proxy-side timeouts/hiccups.
-      await new Promise((r) => setTimeout(r, 1000));
-      return await rawGet(url);
-    }
+    return fetchWithRetry(url, { "User-Agent": USER_AGENT });
   });
   return queue;
 }
