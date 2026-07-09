@@ -1,16 +1,18 @@
-import axios from "axios";
 import * as cheerio from "cheerio";
+import { fetchWithRetry } from "./proxy.js";
 
 // Craigslist publishes real RSS feeds for search results — this is a
 // sanctioned, built-in feature, not HTML scraping. That's the whole reason
 // this module is lower-risk than the platforms that require login.
 //
+// Craigslist also blocks known cloud/datacenter IPs the same way Reddit
+// does (this is what caused the 403s) — routing through the same
+// PROXY_API_KEY proxy as Reddit fixes both at once, if you have one configured.
+//
 // Common categories where research-study/survey/focus-group ads get
 // posted (confirmed via published recruitment-methodology research):
 //   etc  = Jobs > Et Cetera   (the single most common spot for these ads)
 //   ggg  = Gigs               (also very common — paid studies, focus groups)
-// You can pass any other Craigslist category code too (e.g. "vol" for
-// volunteers, "grp" for general community) — this isn't limited to those two.
 
 const MIN_GAP_MS = 1500;
 let lastAt = 0;
@@ -21,10 +23,7 @@ function throttledGet(url) {
     const wait = Math.max(0, lastAt + MIN_GAP_MS - Date.now());
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     lastAt = Date.now();
-    return axios.get(url, {
-      timeout: 20000,
-      headers: { "User-Agent": "Mozilla/5.0 (signal-log-personal research tool)" },
-    });
+    return fetchWithRetry(url, { "User-Agent": "Mozilla/5.0 (signal-log-personal research tool)" });
   });
   return queue;
 }
