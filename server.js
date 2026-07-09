@@ -95,10 +95,10 @@ app.get("/api/craigslist", async (req, res) => {
 // -----------------------------------------------------------------------
 app.get("/api/websearch", async (req, res) => {
   try {
-    const { q, site = "", num = 10 } = req.query;
+    const { q, filter = "", num = 10, gl = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await webSearch(q, { site, num: Number(num) });
-    res.json({ query: q, site: site || null, count: results.length, results });
+    const results = await webSearch(q, { filter, num: Number(num), gl });
+    res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
