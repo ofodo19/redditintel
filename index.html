@@ -417,7 +417,7 @@
   };
 
   var WEB_FILTERS = {
-    broad: "(site:surveycircle.com OR site:callforparticipants.com OR site:findparticipants.com OR site:prolific.co OR site:respondent.io OR site:edu OR site:reddit.com/r/SampleSize)",
+    broad: "__broad__", // server fans this out into separate simple queries — see server/server.js
     edu: "site:edu",
     "": "",
     "craigslist.org": "site:craigslist.org",
@@ -548,7 +548,9 @@
     return WEB_FILTERS[els.webSitePreset.value] || "";
   }
 
-  // ---- generic boolean query builder (used by every mode) -----------------
+  // ---- generic boolean query builder — Reddit Search only -----------------
+  // Reddit's own search syntax handles "(a OR b) AND c -d" fine and doesn't
+  // go through Serper, so this stays exactly as it was.
   function splitList(str) {
     return (str || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
   }
@@ -566,6 +568,27 @@
     var query = clauses.join(" AND ");
     ignore.forEach(function (term) { query += " -" + quoteIfPhrase(term); });
     return query.trim();
+  }
+
+  // ---- plain query builder — Craigslist / Web / Combined ------------------
+  // These go through Serper, whose free tier rejects compound "(a OR b)"
+  // patterns. Must-include (implicit AND, just space-joined) and Ignore
+  // (each "-word") are both plain, safe patterns and stay in the query
+  // text. The OR field is handled separately (see orTermsFrom below) — sent
+  // to the server as separate terms to fan out into simple queries, never
+  // baked into the query text as "(a OR b)".
+  function buildPlainQuery(base, mustStr, ignoreStr) {
+    var must = splitList(mustStr);
+    var ignore = splitList(ignoreStr);
+    var parts = [];
+    if (base) parts.push(base);
+    must.forEach(function (term) { parts.push(quoteIfPhrase(term)); });
+    var query = parts.join(" ");
+    ignore.forEach(function (term) { query += " -" + quoteIfPhrase(term); });
+    return query.trim();
+  }
+  function orTermsFrom(orStr) {
+    return splitList(orStr).join(",");
   }
 
   // ---- helpers -----------------------------------------------------------
@@ -913,29 +936,33 @@
         .then(function (data) { return { kind: "reddit", list: data.results }; });
 
     } else if (mode === "craigslist") {
-      var clq = buildBooleanQuery(els.clQuery.value.trim(), els.clMust.value, els.clOr.value, els.clIgnore.value);
-      if (!clq) return failEarly("Enter a query first.");
+      var clq = buildPlainQuery(els.clQuery.value.trim(), els.clMust.value, els.clIgnore.value);
+      var clOrTerms = orTermsFrom(els.clOr.value);
+      if (!clq && !clOrTerms) return failEarly("Enter a query first.");
       var city = els.clCity.value.trim() || "newyork";
       var category = els.clCategory.value.trim();
       var clt = els.clTime.value;
-      p = apiFetch("/api/craigslist?city=" + encodeURIComponent(city) + "&category=" + encodeURIComponent(category) + "&q=" + encodeURIComponent(clq) + "&limit=" + limit + (clt ? "&t=" + clt : "") + (country.gl ? "&gl=" + country.gl : ""))
+      p = apiFetch("/api/craigslist?city=" + encodeURIComponent(city) + "&category=" + encodeURIComponent(category) + "&q=" + encodeURIComponent(clq) + "&limit=" + limit + (clt ? "&t=" + clt : "") + (country.gl ? "&gl=" + country.gl : "") + (clOrTerms ? "&orTerms=" + encodeURIComponent(clOrTerms) : ""))
         .then(function (data) { return { kind: "craigslist", list: data.results }; });
 
     } else if (mode === "web") {
-      var wq = buildBooleanQuery(els.webQuery.value.trim(), els.webMust.value, els.webOr.value, els.webIgnore.value);
-      if (!wq) return failEarly("Enter a query first.");
+      var wq = buildPlainQuery(els.webQuery.value.trim(), els.webMust.value, els.webIgnore.value);
+      var webOrTerms = orTermsFrom(els.webOr.value);
+      if (!wq && !webOrTerms) return failEarly("Enter a query first.");
       var filter = currentWebFilter();
       var wt = els.webTime.value;
-      p = apiFetch("/api/websearch?q=" + encodeURIComponent(wq) + (filter ? "&filter=" + encodeURIComponent(filter) : "") + (country.gl ? "&gl=" + country.gl : "") + (wt ? "&t=" + wt : "") + "&num=" + limit)
+      p = apiFetch("/api/websearch?q=" + encodeURIComponent(wq) + (filter ? "&filter=" + encodeURIComponent(filter) : "") + (country.gl ? "&gl=" + country.gl : "") + (wt ? "&t=" + wt : "") + "&num=" + limit + (webOrTerms ? "&orTerms=" + encodeURIComponent(webOrTerms) : ""))
         .then(function (data) { return { kind: "web", list: data.results }; });
 
     } else if (mode === "combined") {
-      var cq = buildBooleanQuery(els.combQuery.value.trim(), els.combMust.value, els.combOr.value, els.combIgnore.value);
-      if (!cq) return failEarly("Enter a query first.");
+      var cq = buildPlainQuery(els.combQuery.value.trim(), els.combMust.value, els.combIgnore.value);
+      var combOrTerms = orTermsFrom(els.combOr.value);
+      if (!cq && !combOrTerms) return failEarly("Enter a query first.");
+      var cqForReddit = buildBooleanQuery(els.combQuery.value.trim(), els.combMust.value, els.combOr.value, els.combIgnore.value) || cq;
       var tasks = [];
       if (els.combReddit.checked) {
         tasks.push(
-          apiFetch("/api/search?q=" + encodeURIComponent(cq) + "&sort=new&limit=" + limit)
+          apiFetch("/api/search?q=" + encodeURIComponent(cqForReddit) + "&sort=new&limit=" + limit)
             .then(function (data) {
               var list = data.results.map(function (item) {
                 item.link = item.permalink && item.permalink.indexOf("http") === 0 ? item.permalink : "https://www.reddit.com" + item.permalink;
@@ -955,7 +982,7 @@
         var ccity = els.clCity.value.trim() || "newyork";
         var ccat = els.clCategory.value.trim();
         tasks.push(
-          apiFetch("/api/craigslist?city=" + encodeURIComponent(ccity) + "&category=" + encodeURIComponent(ccat) + "&q=" + encodeURIComponent(cq) + "&limit=" + limit + (country.gl ? "&gl=" + country.gl : ""))
+          apiFetch("/api/craigslist?city=" + encodeURIComponent(ccity) + "&category=" + encodeURIComponent(ccat) + "&q=" + encodeURIComponent(cq) + "&limit=" + limit + (country.gl ? "&gl=" + country.gl : "") + (combOrTerms ? "&orTerms=" + encodeURIComponent(combOrTerms) : ""))
             .then(function (data) { return { label: "Craigslist", list: data.results, opts: {
               metaFor: function (item) { return "craigslist · " + item.city; },
               bodyFor: function (item) { return item.snippet || ""; },
@@ -968,7 +995,7 @@
       if (els.combWeb.checked) {
         var cfilter = currentWebFilter();
         tasks.push(
-          apiFetch("/api/websearch?q=" + encodeURIComponent(cq) + (cfilter ? "&filter=" + encodeURIComponent(cfilter) : "") + (country.gl ? "&gl=" + country.gl : "") + "&num=" + limit)
+          apiFetch("/api/websearch?q=" + encodeURIComponent(cq) + (cfilter ? "&filter=" + encodeURIComponent(cfilter) : "") + (country.gl ? "&gl=" + country.gl : "") + "&num=" + limit + (combOrTerms ? "&orTerms=" + encodeURIComponent(combOrTerms) : ""))
             .then(function (data) { return { label: "Web", list: data.results, opts: {
               metaFor: function (item) { return item.source; },
               bodyFor: function (item) { return item.snippet || ""; },
@@ -981,7 +1008,7 @@
       [["combX", "x", "X"], ["combLinkedin", "linkedin", "LinkedIn"], ["combFacebook", "facebook", "Facebook"]].forEach(function (t) {
         if (!els[t[0]].checked) return;
         tasks.push(
-          apiFetch("/api/discover?platform=" + t[1] + "&q=" + encodeURIComponent(cq) + "&num=" + limit + (country.gl ? "&gl=" + country.gl : ""))
+          apiFetch("/api/discover?platform=" + t[1] + "&q=" + encodeURIComponent(cq) + "&num=" + limit + (country.gl ? "&gl=" + country.gl : "") + (combOrTerms ? "&orTerms=" + encodeURIComponent(combOrTerms) : ""))
             .then(function (data) { return { label: t[2] + " (discovery)", list: data.results, opts: {
               metaFor: function (item) { return item.source; },
               bodyFor: function (item) { return item.snippet || ""; },
