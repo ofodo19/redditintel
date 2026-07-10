@@ -1,7 +1,7 @@
 import express from "express";
 import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
 import { searchCraigslist } from "./craigslist.js";
-import { webSearch, timeRangeToTbs } from "./websearch.js";
+import { webSearch, webSearchSmart, timeRangeToTbs } from "./websearch.js";
 import { collectKeys } from "./keys.js";
 
 const app = express();
@@ -82,10 +82,11 @@ app.get("/api/post", async (req, res) => {
 // -----------------------------------------------------------------------
 app.get("/api/craigslist", async (req, res) => {
   try {
-    const { city, category = "", q, limit = 25, t = "", gl = "" } = req.query;
+    const { city, category = "", q, limit = 25, t = "", gl = "", orTerms = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
+    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const results = await searchCraigslist(city, category, q, {
-      gl, tbs: timeRangeToTbs(t), num: Number(limit),
+      gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives,
     });
     res.json({ city: city || "any", category, query: q, count: results.length, results });
   } catch (err) {
@@ -96,11 +97,32 @@ app.get("/api/craigslist", async (req, res) => {
 // -----------------------------------------------------------------------
 // General web search (Serper and/or Google Custom Search — see websearch.js)
 // -----------------------------------------------------------------------
+// The "deep research" scope used to be one compound query like
+// "(site:a OR site:b OR ...)" — Serper's free tier rejects that pattern.
+// Client now sends filter=__broad__ as a sentinel, and this fans it out
+// into separate simple per-site queries instead.
+const BROAD_DOMAINS = [
+  "surveycircle.com", "callforparticipants.com", "findparticipants.com",
+  "prolific.co", "respondent.io", "edu", "reddit.com/r/SampleSize",
+];
+
 app.get("/api/websearch", async (req, res) => {
   try {
-    const { q, filter = "", num = 10, gl = "", t = "" } = req.query;
+    const { q, filter = "", num = 10, gl = "", t = "", orTerms = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await webSearch(q, { filter, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
+    const domainAlternatives = filter === "__broad__" ? BROAD_DOMAINS.map((d) => `site:${d}`) : [];
+    const simpleFilter = filter === "__broad__" ? "" : filter;
+
+    let results;
+    if (domainAlternatives.length > 1 || keywordAlternatives.length > 1) {
+      results = await webSearchSmart(q, {
+        domainAlternatives: domainAlternatives.length ? domainAlternatives : [simpleFilter].filter(Boolean),
+        keywordAlternatives, num: Number(num), gl, tbs: timeRangeToTbs(t),
+      });
+    } else {
+      results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+    }
     res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
@@ -120,11 +142,21 @@ const DISCOVERY_DOMAINS = { x: "x.com", linkedin: "linkedin.com", facebook: "fac
 
 app.get("/api/discover", async (req, res) => {
   try {
-    const { platform, q, num = 10, gl = "", t = "" } = req.query;
+    const { platform, q, num = 10, gl = "", t = "", orTerms = "" } = req.query;
     const domain = DISCOVERY_DOMAINS[platform];
     if (!domain) return res.status(400).json({ error: "platform must be one of: x, linkedin, facebook" });
     if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
+
+    let results;
+    if (keywordAlternatives.length > 1) {
+      results = await webSearchSmart(q, {
+        domainAlternatives: [`site:${domain}`], keywordAlternatives,
+        num: Number(num), gl, tbs: timeRangeToTbs(t),
+      });
+    } else {
+      results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+    }
     res.json({ platform, query: q, count: results.length, results });
   } catch (err) {
     res.status(502).json({ error: err.message });
