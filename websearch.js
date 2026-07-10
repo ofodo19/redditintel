@@ -101,6 +101,61 @@ export function timeRangeToTbs(t) {
 }
 
 // -----------------------------------------------------------------------
+// Fan-out helper: Serper's free tier rejects compound query patterns like
+// "(site:a OR site:b OR site:c)" with "Query pattern not allowed for free
+// accounts." Rather than build one clever boolean query, this runs several
+// *simple* single-site/single-keyword queries in parallel and merges the
+// results — functionally similar coverage, without ever sending Serper a
+// pattern its free tier blocks.
+// -----------------------------------------------------------------------
+function buildVariants(base, domainAlts, keywordAlts) {
+  const d = domainAlts.length ? domainAlts : [""];
+  const k = keywordAlts.length ? keywordAlts : [""];
+  const variants = [];
+  if (d.length <= 1 && k.length <= 1) {
+    variants.push([base, d[0], k[0]].filter(Boolean).join(" "));
+  } else if (d.length > 1 && k.length <= 1) {
+    d.forEach((dv) => variants.push([base, dv, k[0]].filter(Boolean).join(" ")));
+  } else if (k.length > 1 && d.length <= 1) {
+    k.forEach((kv) => variants.push([base, d[0], kv].filter(Boolean).join(" ")));
+  } else {
+    outer: for (const dv of d) {
+      for (const kv of k) {
+        variants.push([base, dv, kv].filter(Boolean).join(" "));
+        if (variants.length >= 8) break outer; // cap total fan-out calls
+      }
+    }
+  }
+  return variants;
+}
+
+export async function webSearchSmart(base, { domainAlternatives = [], keywordAlternatives = [], num = 10, gl = "", tbs } = {}) {
+  const variants = buildVariants(base, domainAlternatives, keywordAlternatives);
+  const perVariantNum = Math.max(3, Math.ceil(num / variants.length));
+
+  const settled = await Promise.allSettled(
+    variants.map((v) => webSearch(v, { num: perVariantNum, gl, tbs }))
+  );
+
+  const merged = [];
+  const seen = new Set();
+  for (const s of settled) {
+    if (s.status !== "fulfilled") continue;
+    for (const r of s.value) {
+      if (seen.has(r.link)) continue;
+      seen.add(r.link);
+      merged.push(r);
+    }
+  }
+
+  if (merged.length === 0) {
+    const firstFailure = settled.find((s) => s.status === "rejected");
+    if (firstFailure) throw firstFailure.reason;
+  }
+  return merged.slice(0, num);
+}
+
+// -----------------------------------------------------------------------
 // Public entry point.
 //   filter: a ready-to-use search-operator fragment, e.g. "site:edu" or
 //           "(site:surveycircle.com OR site:callforparticipants.com)",
