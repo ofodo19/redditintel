@@ -36,9 +36,13 @@ async function serperRequest(query, num, gl, tbs) {
           source: "serper",
         }));
       }
-      // Non-2xx: capture Serper's real error text, mark this key bad, try the next one.
       const detail = typeof res.data === "string" ? res.data : JSON.stringify(res.data);
       lastErr = new Error(`Serper ${res.status}: ${detail.slice(0, 200)}`);
+      if (/not allowed for free accounts/i.test(detail)) {
+        // This is about the query pattern, not this key — trying other keys
+        // won't help and just burns quota, so stop here rather than looping.
+        break;
+      }
       serperRotator.markFailed(key);
     } catch (err) {
       lastErr = err;
@@ -101,27 +105,32 @@ export function timeRangeToTbs(t) {
 }
 
 // -----------------------------------------------------------------------
-// Fan-out helper: Serper's free tier rejects compound query patterns like
-// "(site:a OR site:b OR site:c)" with "Query pattern not allowed for free
-// accounts." Rather than build one clever boolean query, this runs several
-// *simple* single-site/single-keyword queries in parallel and merges the
-// results — functionally similar coverage, without ever sending Serper a
-// pattern its free tier blocks.
+// Fan-out helper: multi-domain/multi-keyword searches used to be built as
+// one compound query like "(site:a OR site:b)". Whatever Serper's free
+// tier actually restricts (compound patterns, the site: operator itself,
+// or both — the exact rule isn't documented), this sidesteps it two ways:
+// each domain alternative goes through webSearch()'s own `filter` param
+// (which now auto-retries without the operator if rejected — see below),
+// and multiple domains/keywords are run as separate simple calls in
+// parallel rather than one clever combined query.
 // -----------------------------------------------------------------------
 function buildVariants(base, domainAlts, keywordAlts) {
-  const d = domainAlts.length ? domainAlts : [""];
+  const d = domainAlts.length ? domainAlts : [undefined];
   const k = keywordAlts.length ? keywordAlts : [""];
   const variants = [];
+  function push(dv, kv) {
+    variants.push({ query: [base, kv].filter(Boolean).join(" "), filter: dv });
+  }
   if (d.length <= 1 && k.length <= 1) {
-    variants.push([base, d[0], k[0]].filter(Boolean).join(" "));
+    push(d[0], k[0]);
   } else if (d.length > 1 && k.length <= 1) {
-    d.forEach((dv) => variants.push([base, dv, k[0]].filter(Boolean).join(" ")));
+    d.forEach((dv) => push(dv, k[0]));
   } else if (k.length > 1 && d.length <= 1) {
-    k.forEach((kv) => variants.push([base, d[0], kv].filter(Boolean).join(" ")));
+    k.forEach((kv) => push(d[0], kv));
   } else {
     outer: for (const dv of d) {
       for (const kv of k) {
-        variants.push([base, dv, kv].filter(Boolean).join(" "));
+        push(dv, kv);
         if (variants.length >= 8) break outer; // cap total fan-out calls
       }
     }
@@ -134,7 +143,7 @@ export async function webSearchSmart(base, { domainAlternatives = [], keywordAlt
   const perVariantNum = Math.max(3, Math.ceil(num / variants.length));
 
   const settled = await Promise.allSettled(
-    variants.map((v) => webSearch(v, { num: perVariantNum, gl, tbs }))
+    variants.map((v) => webSearch(v.query, { filter: v.filter, num: perVariantNum, gl, tbs }))
   );
 
   const merged = [];
@@ -155,6 +164,31 @@ export async function webSearchSmart(base, { domainAlternatives = [], keywordAlt
   return merged.slice(0, num);
 }
 
+// Pulls every "site:domain" fragment out of a filter string so we can
+// still narrow results by domain even when we can't send the operator itself.
+function domainsFromFilter(filter) {
+  const matches = (filter || "").match(/site:([^\s)]+)/g) || [];
+  return matches.map((m) => m.replace("site:", "").toLowerCase());
+}
+
+async function runProviders(query, num, gl, tbs) {
+  if (serperRotator.all().length) {
+    try {
+      return await serperRequest(query, num, gl, tbs);
+    } catch (err) {
+      if (!googleRotator.all().length) throw err;
+      // fall through to Google below
+    }
+  }
+  if (googleRotator.all().length) {
+    return await googleRequest(query, num, gl); // Google CSE has no native tbs equivalent
+  }
+  throw new Error(
+    "No web-search provider configured. Set SERPER_API_KEY (or _1, _2, ...) " +
+    "or GOOGLE_API_KEY + GOOGLE_CSE_ID as environment variables."
+  );
+}
+
 // -----------------------------------------------------------------------
 // Public entry point.
 //   filter: a ready-to-use search-operator fragment, e.g. "site:edu" or
@@ -166,21 +200,26 @@ export async function webSearchSmart(base, { domainAlternatives = [], keywordAlt
 export async function webSearch(query, { filter, num = 10, gl = "", tbs } = {}) {
   const fullQuery = filter ? `${query} ${filter}` : query;
 
-  if (serperRotator.all().length) {
-    try {
-      return await serperRequest(fullQuery, num, gl, tbs);
-    } catch (err) {
-      if (!googleRotator.all().length) throw err;
-      // fall through to Google below
+  try {
+    return await runProviders(fullQuery, num, gl, tbs);
+  } catch (err) {
+    const msg = String((err && err.message) || "");
+    // Some accounts reject the site: operator itself (not just compound OR
+    // patterns) — "Query pattern not allowed for free accounts." When that
+    // happens and we were using a filter, retry as a plain query with no
+    // operator at all, then filter the results ourselves by domain.
+    if (filter && /not allowed for free accounts/i.test(msg)) {
+      const domains = domainsFromFilter(filter);
+      const raw = await runProviders(query, num, gl, tbs); // plain query, no operator
+      if (!domains.length) return raw;
+      const filtered = raw.filter((r) =>
+        domains.some((d) => (r.link || "").toLowerCase().includes(d.replace(/^www\./, "")))
+      );
+      // If domain-filtering wipes out everything (organic results just
+      // didn't happen to include the target site), showing the unfiltered
+      // results is still more useful than showing nothing.
+      return filtered.length ? filtered : raw;
     }
+    throw err;
   }
-
-  if (googleRotator.all().length) {
-    return await googleRequest(fullQuery, num, gl); // Google CSE has no native tbs equivalent
-  }
-
-  throw new Error(
-    "No web-search provider configured. Set SERPER_API_KEY (or _1, _2, ...) " +
-    "or GOOGLE_API_KEY + GOOGLE_CSE_ID as environment variables."
-  );
 }
