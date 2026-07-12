@@ -374,6 +374,7 @@
       <option value="15" selected>15</option>
       <option value="25">25</option>
       <option value="50">50</option>
+      <option value="100">100</option>
     </select>
   </div>
 
@@ -1023,33 +1024,8 @@
     }
 
     p.then(function (result) {
-      if (result.kind === "reddit") {
-        renderRedditEntries(result.list);
-        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
-      } else if (result.kind === "craigslist") {
-        renderSimpleEntries(result.list, {
-          metaFor: function (item) { return "craigslist · " + item.city; },
-          bodyFor: function (item) { return item.snippet || ""; },
-          postedFor: function (item) { return formatPosted(item.date); },
-          viewLabel: "View on Craigslist ↗",
-        });
-        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
-      } else if (result.kind === "web") {
-        renderSimpleEntries(result.list, {
-          metaFor: function (item) { return item.source; },
-          bodyFor: function (item) { return item.snippet || ""; },
-          postedFor: function (item) { return formatPosted(item.date); },
-          viewLabel: "View source ↗",
-        });
-        els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
-      } else if (result.kind === "combined") {
-        renderCombinedResults(result.groups);
-        var total = result.groups.reduce(function (sum, g) { return sum + g.list.length; }, 0);
-        var errored = result.groups.filter(function (g) { return g.error; }).map(function (g) { return g.label; });
-        els.statusLine.setAttribute("data-error", errored.length ? "true" : "false");
-        els.statusLine.textContent = total + " total entries across " + result.groups.length + " source(s)" +
-          (errored.length ? " — issue with: " + errored.join(", ") : "");
-      }
+      displayResult(result);
+      saveState(result);
     }).catch(function (err) {
       els.results.innerHTML = "";
       els.statusLine.setAttribute("data-error", "true");
@@ -1062,6 +1038,39 @@
       els.statusLine.setAttribute("data-error", "true");
       els.statusLine.textContent = "✕ " + msg;
       els.fetchBtn.disabled = false; els.fetchBtn.textContent = "Fetch entries";
+    }
+  }
+
+  function displayResult(result) {
+    if (result.kind === "reddit") {
+      renderRedditEntries(result.list);
+      els.statusLine.setAttribute("data-error", "false");
+      els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+    } else if (result.kind === "craigslist") {
+      renderSimpleEntries(result.list, {
+        metaFor: function (item) { return "craigslist · " + item.city; },
+        bodyFor: function (item) { return item.snippet || ""; },
+        postedFor: function (item) { return formatPosted(item.date); },
+        viewLabel: "View on Craigslist ↗",
+      });
+      els.statusLine.setAttribute("data-error", "false");
+      els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+    } else if (result.kind === "web") {
+      renderSimpleEntries(result.list, {
+        metaFor: function (item) { return item.source; },
+        bodyFor: function (item) { return item.snippet || ""; },
+        postedFor: function (item) { return formatPosted(item.date); },
+        viewLabel: "View source ↗",
+      });
+      els.statusLine.setAttribute("data-error", "false");
+      els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
+    } else if (result.kind === "combined") {
+      renderCombinedResults(result.groups);
+      var total = result.groups.reduce(function (sum, g) { return sum + g.list.length; }, 0);
+      var errored = result.groups.filter(function (g) { return g.error; }).map(function (g) { return g.label; });
+      els.statusLine.setAttribute("data-error", errored.length ? "true" : "false");
+      els.statusLine.textContent = total + " total entries across " + result.groups.length + " source(s)" +
+        (errored.length ? " — issue with: " + errored.join(", ") : "");
     }
   }
 
@@ -1096,13 +1105,96 @@
     });
   });
 
-  // ---- default startup query (Reddit search, as before) --------------------
-  els.searchOr.value = "survey, study, focus group";
-  els.searchSort.value = "new";
-  if (localStorage.getItem("signalLogApiBase")) {
-    runFetch();
+  // ---- state persistence: survives page refreshes -------------------------
+  // Every field the person has set (query text, filters, mode, entry count,
+  // country) plus the last set of results get saved to this device's local
+  // storage. On refresh, everything is restored exactly as it was — no
+  // re-typing filters and no automatic re-fetch (which would spend proxy/
+  // search-API quota) unless they tap Fetch entries again.
+  var STATE_KEY = "signalLogFormState";
+
+  function persistableElements() {
+    return Array.prototype.slice.call(document.querySelectorAll(".intake input, .intake select"));
+  }
+
+  function saveState(lastResult) {
+    var state = { mode: mode, fields: {} };
+    persistableElements().forEach(function (el) {
+      if (!el.id) return;
+      state.fields[el.id] = el.type === "checkbox" ? el.checked : el.value;
+    });
+    if (lastResult) state.lastResult = lastResult;
+    else {
+      // Keep whatever result was already saved if this call is just a
+      // field-edit save (no new fetch happened yet).
+      var prev = loadState();
+      if (prev && prev.lastResult) state.lastResult = prev.lastResult;
+    }
+    try { localStorage.setItem(STATE_KEY, JSON.stringify(state)); } catch (e) { /* storage full/unavailable — non-fatal */ }
+  }
+
+  function loadState() {
+    try {
+      var raw = localStorage.getItem(STATE_KEY);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+
+  function applyMode(newMode) {
+    mode = newMode;
+    document.querySelectorAll(".mode-toggle button").forEach(function (b) {
+      b.setAttribute("data-active", b.getAttribute("data-mode") === mode ? "true" : "false");
+    });
+    allFieldGroups.forEach(function (g) { g.style.display = "none"; });
+    if (mode === "search") els.searchFields.style.display = "block";
+    if (mode === "craigslist") els.craigslistFields.style.display = "block";
+    if (mode === "web") els.webFields.style.display = "block";
+    if (mode === "combined") els.combinedFields.style.display = "block";
+  }
+
+  function applyState(state) {
+    Object.keys(state.fields || {}).forEach(function (id) {
+      var el = document.getElementById(id);
+      if (!el) return;
+      if (el.type === "checkbox") el.checked = !!state.fields[id];
+      else el.value = state.fields[id];
+    });
+    if (state.mode) applyMode(state.mode);
+    els.webCustomSiteField.style.display = els.webSitePreset.value === "custom" ? "block" : "none";
+  }
+
+  // Save on every field change (covers text inputs, selects, checkboxes).
+  persistableElements().forEach(function (el) {
+    el.addEventListener("input", function () { saveState(); });
+    el.addEventListener("change", function () { saveState(); });
+  });
+  document.querySelectorAll(".mode-toggle button").forEach(function (btn) {
+    btn.addEventListener("click", function () { saveState(); });
+  });
+
+  // ---- startup: restore last session, or apply the default search formula --
+  var savedState = loadState();
+  if (savedState) {
+    applyState(savedState);
+    if (savedState.lastResult) {
+      displayResult(savedState.lastResult);
+    } else {
+      els.statusLine.textContent = "Settings restored from last session — tap Fetch entries.";
+    }
   } else {
-    els.statusLine.textContent = "Set your server address in ⚙ settings, then tap Fetch entries.";
+    // First-ever run on this device: the default search formula.
+    applyMode("search");
+    els.queryInput.value = "Gift card";
+    els.searchSort.value = "new";
+    els.searchTime.value = "day";
+    els.searchOr.value = "Survey, Study, Focus Group";
+    els.searchIgnore.value = "Raffle, Draw, Drawing, Chance to win, Giveaway";
+    els.limitInput.value = "50";
+    if (localStorage.getItem("signalLogApiBase")) {
+      runFetch();
+    } else {
+      els.statusLine.textContent = "Set your server address in ⚙ settings, then tap Fetch entries.";
+    }
   }
 })();
 </script>
