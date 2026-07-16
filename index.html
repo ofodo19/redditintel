@@ -606,6 +606,10 @@
       });
   }
 
+  function expandCraigslistPost(item) {
+    return apiFetch("/api/craigslist/post?url=" + encodeURIComponent(item.link));
+  }
+
   function timeAgo(unixSeconds) {
     if (!unixSeconds) return "";
     var diff = Date.now() / 1000 - unixSeconds;
@@ -864,8 +868,46 @@
     var title = document.createElement("h2");
     title.className = "entry__title";
     var link = document.createElement("a");
-    link.href = item.link || "#"; link.target = "_blank"; link.rel = "noopener";
-    link.textContent = item.title || "(untitled)";
+    var expandBox = document.createElement("div");
+    var expanded = false;
+
+    if (opts.expand) {
+      link.href = "#";
+      link.textContent = item.title || "(untitled)";
+      link.addEventListener("click", function (e) {
+        e.preventDefault();
+        if (expanded) { expandBox.innerHTML = ""; expanded = false; return; }
+        expanded = true;
+        expandBox.innerHTML = '<p class="entry__body">Loading full listing…</p>';
+        opts.expand(item)
+          .then(function (full) {
+            expandBox.innerHTML = "";
+            if (full.images && full.images.length) {
+              full.images.slice(0, 4).forEach(function (src) {
+                var img = document.createElement("img");
+                img.src = src; img.style.maxWidth = "100%"; img.style.marginBottom = "0.5rem"; img.style.display = "block";
+                expandBox.appendChild(img);
+              });
+            }
+            var fullBody = document.createElement("p");
+            fullBody.className = "entry__body";
+            linkifyInto(fullBody, full.body || "(no listing text found)");
+            expandBox.appendChild(fullBody);
+            if (full.price) {
+              var priceNote = document.createElement("p");
+              priceNote.className = "entry__meta";
+              priceNote.textContent = "Price: " + full.price + (full.location ? " · " + full.location : "");
+              expandBox.insertBefore(priceNote, expandBox.firstChild);
+            }
+          })
+          .catch(function (err) {
+            expandBox.innerHTML = '<p class="entry__body">Could not load full listing (' + err.message + '). Craigslist\'s blocking isn\'t fully predictable even through a proxy — the "View source" link still opens it directly.</p>';
+          });
+      });
+    } else {
+      link.href = item.link || "#"; link.target = "_blank"; link.rel = "noopener";
+      link.textContent = item.title || "(untitled)";
+    }
     title.appendChild(link);
 
     var bodyText = opts.bodyFor(item);
@@ -887,7 +929,7 @@
       footer.appendChild(makeCopyButton("Copy all links (" + urls.length + ")", function () { return urls.join("\n"); }));
     }
 
-    article.appendChild(meta); article.appendChild(title); article.appendChild(body); article.appendChild(footer);
+    article.appendChild(meta); article.appendChild(title); article.appendChild(body); article.appendChild(footer); article.appendChild(expandBox);
     return article;
   }
 
@@ -989,6 +1031,7 @@
               bodyFor: function (item) { return item.snippet || ""; },
               postedFor: function (item) { return formatPosted(item.date); },
               viewLabel: "View on Craigslist ↗",
+              expand: expandCraigslistPost,
             } }; })
             .catch(function (err) { return { label: "Craigslist", list: [], error: err.message }; })
         );
@@ -1052,6 +1095,7 @@
         bodyFor: function (item) { return item.snippet || ""; },
         postedFor: function (item) { return formatPosted(item.date); },
         viewLabel: "View on Craigslist ↗",
+        expand: expandCraigslistPost,
       });
       els.statusLine.setAttribute("data-error", "false");
       els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
