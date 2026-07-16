@@ -1,6 +1,6 @@
 import express from "express";
 import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
-import { searchCraigslist } from "./craigslist.js";
+import { searchCraigslist, fetchCraigslistPost } from "./craigslist.js";
 import { webSearch, webSearchSmart, timeRangeToTbs } from "./websearch.js";
 import { collectKeys } from "./keys.js";
 
@@ -89,6 +89,20 @@ app.get("/api/craigslist", async (req, res) => {
       gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives,
     });
     res.json({ city: city || "any", category, query: q, count: results.length, results });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// Expands one specific Craigslist listing's full body text — a single
+// request for a post someone actually clicked, not bulk scraping, so it's
+// worth trying even though bulk listing search had to move to Serper/Google.
+app.get("/api/craigslist/post", async (req, res) => {
+  try {
+    const { url } = req.query;
+    if (!url) return res.status(400).json({ error: "missing url param" });
+    const post = await fetchCraigslistPost(url);
+    res.json(post);
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
