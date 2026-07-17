@@ -8,75 +8,96 @@ import { HttpsProxyAgent } from "https-proxy-agent";
 // ScraperAPI-style PROXY_API_KEY in proxy.js. That approach wraps each
 // target URL and sends it to a scraping-API service, which fetches the
 // page for you. This approach instead makes YOUR server's own outgoing
-// request go through a proxy server you control/rent, using an "agent"
-// that Node's HTTP client routes traffic through directly. Useful if you
-// have your own SOCKS5/HTTP proxy provider (residential, rotating, etc.)
-// rather than an all-in-one scraping API.
+// request go through a proxy server directly, using an "agent" that
+// Node's HTTP client routes traffic through.
 //
-// Two ways to supply your proxy list:
-//   PROXY_LIST_URL  — a URL your provider gives you that returns current
-//                      proxies as JSON. Re-fetched automatically on the
-//                      interval below, so an always-rotating provider
-//                      stays current without redeploying.
-//   PROXY_LIST_PATH — a local JSON file path instead. Only practical if
-//                      it's committed into the repo (Render's filesystem
-//                      is ephemeral and rebuilt on every deploy) — good
-//                      for a static list, not a live-updating one, unless
-//                      you point PROXY_LIST_URL at your provider instead.
+// Two ways to supply your proxy list — both accept multiple sources,
+// comma-separated, merged into one pool:
+//   PROXY_LIST_URL  — one or more URLs, comma-separated, each returning a
+//                      current proxy list. Re-fetched automatically on the
+//                      interval below.
+//   PROXY_LIST_PATH — one or more local file paths instead. Only reflects
+//                      what's in the repo at deploy time (Render's
+//                      filesystem is rebuilt on every deploy).
 //
-// Expected JSON shape — either is fine:
-//   ["socks5://user:pass@1.2.3.4:1080", "http://user:pass@5.6.7.8:8080"]
-//   [{ "type": "socks5", "host": "1.2.3.4", "port": 1080, "username": "u", "password": "p" }, ...]
-// If your provider's JSON looks different, adjust parseList() below to
-// match their actual field names.
+// Accepts three formats, auto-detected per source:
+//   - Plain text, one "ip:port" per line (e.g. public SOCKS5 list repos —
+//     assumed to be socks5 with no auth, since that's what these look like)
+//   - JSON array of ready-made proxy URL strings:
+//       ["socks5://user:pass@1.2.3.4:1080", "http://user:pass@5.6.7.8:8080"]
+//   - JSON array of objects:
+//       [{ "type": "socks5", "host": "1.2.3.4", "port": 1080, "username": "u", "password": "p" }]
 // -----------------------------------------------------------------------
 
-const LIST_URL = process.env.PROXY_LIST_URL || "";
-const LIST_PATH = process.env.PROXY_LIST_PATH || "";
+const LIST_URLS = (process.env.PROXY_LIST_URL || "").split(",").map((s) => s.trim()).filter(Boolean);
+const LIST_PATHS = (process.env.PROXY_LIST_PATH || "").split(",").map((s) => s.trim()).filter(Boolean);
 const REFRESH_MS = Number(process.env.PROXY_LIST_REFRESH_MS) || 5 * 60 * 1000; // 5 min default
+const DEFAULT_TYPE = process.env.PROXY_LIST_DEFAULT_TYPE || "socks5"; // used for bare "ip:port" lines
 
 let pool = [];
 let idx = 0;
 let lastRefresh = 0;
 let refreshing = null; // in-flight promise, avoids duplicate concurrent refreshes
+const deadThisSession = new Set(); // proxies that failed recently — deprioritized, not deleted
 
-function parseList(json) {
-  if (!Array.isArray(json)) return [];
-  return json
-    .map((entry) => {
-      if (typeof entry === "string") return entry;
-      if (entry && entry.host && entry.port) {
-        const auth = entry.username ? `${encodeURIComponent(entry.username)}:${encodeURIComponent(entry.password || "")}@` : "";
-        const type = entry.type || "http";
-        return `${type}://${auth}${entry.host}:${entry.port}`;
-      }
-      return null;
-    })
-    .filter(Boolean);
+function parseOne(raw) {
+  const trimmed = String(raw).trim();
+  if (!trimmed) return [];
+
+  // Try JSON first (array of strings or objects).
+  try {
+    const json = JSON.parse(trimmed);
+    if (Array.isArray(json)) {
+      return json
+        .map((entry) => {
+          if (typeof entry === "string") return entry;
+          if (entry && entry.host && entry.port) {
+            const auth = entry.username ? `${encodeURIComponent(entry.username)}:${encodeURIComponent(entry.password || "")}@` : "";
+            return `${entry.type || DEFAULT_TYPE}://${auth}${entry.host}:${entry.port}`;
+          }
+          return null;
+        })
+        .filter(Boolean);
+    }
+  } catch (e) {
+    // not JSON — fall through to plain-text line parsing
+  }
+
+  // Plain text: one "ip:port" (or "scheme://ip:port") per line.
+  return trimmed
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .filter((line) => !line.startsWith("#")) // tolerate comment lines some lists include
+    .map((line) => (line.includes("://") ? line : `${DEFAULT_TYPE}://${line}`));
 }
 
 async function doRefresh() {
-  try {
-    let json;
-    if (LIST_URL) {
-      const res = await axios.get(LIST_URL, { timeout: 10000 });
-      json = res.data;
-    } else if (LIST_PATH) {
-      json = JSON.parse(fs.readFileSync(LIST_PATH, "utf8"));
-    } else {
-      return;
+  const collected = [];
+  for (const url of LIST_URLS) {
+    try {
+      const res = await axios.get(url, { timeout: 10000, responseType: "text" });
+      collected.push(...parseOne(res.data));
+    } catch (err) {
+      console.error(`Proxy list fetch failed (${url}):`, err.message);
     }
-    const parsed = parseList(json);
-    if (parsed.length) pool = parsed; // keep old pool if the fetch came back empty/malformed
-    lastRefresh = Date.now();
-  } catch (err) {
-    console.error("Proxy list refresh failed:", err.message);
-    // keep using whatever pool we already have rather than going empty
   }
+  for (const path of LIST_PATHS) {
+    try {
+      collected.push(...parseOne(fs.readFileSync(path, "utf8")));
+    } catch (err) {
+      console.error(`Proxy list read failed (${path}):`, err.message);
+    }
+  }
+  if (collected.length) {
+    pool = [...new Set(collected)]; // dedupe across sources
+    deadThisSession.clear(); // fresh list — give everything another chance
+  }
+  lastRefresh = Date.now();
 }
 
 async function ensureFresh() {
-  if (!LIST_URL && !LIST_PATH) return;
+  if (!LIST_URLS.length && !LIST_PATHS.length) return;
   const stale = Date.now() - lastRefresh > REFRESH_MS;
   if (pool.length && !stale) return;
   if (!refreshing) refreshing = doRefresh().finally(() => { refreshing = null; });
@@ -84,15 +105,21 @@ async function ensureFresh() {
 }
 
 export function poolEnabled() {
-  return Boolean(LIST_URL || LIST_PATH);
+  return Boolean(LIST_URLS.length || LIST_PATHS.length);
 }
 
 export async function nextProxyUrl() {
   await ensureFresh();
   if (!pool.length) return null;
-  const p = pool[idx % pool.length];
+  const usable = pool.filter((p) => !deadThisSession.has(p));
+  const list = usable.length ? usable : pool; // if everything's marked dead, give the whole pool another shot
+  const p = list[idx % list.length];
   idx++;
   return p;
+}
+
+export function markProxyDead(proxyUrl) {
+  deadThisSession.add(proxyUrl);
 }
 
 export function buildAgent(proxyUrl) {
