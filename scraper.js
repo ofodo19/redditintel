@@ -134,9 +134,33 @@ export async function searchReddit(query, { subreddit, sort = "relevance", limit
   const base = subreddit ? `${BASE_URL}/r/${encodeURIComponent(subreddit)}` : BASE_URL;
   let url = `${base}/search/?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
   if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
-  const html = await cachedFetch(url);
-  const $ = cheerio.load(html);
-  return parseSearchResults($, limit);
+
+  // Old Reddit's search page only returns ~25 results per page — this was
+  // the cause of results seeming to cap out around ~22 regardless of the
+  // requested limit. Follow the page's own "next" pagination link until we
+  // have enough results or run out of pages, same as scrolling/clicking
+  // "next" manually would.
+  const allResults = [];
+  let nextUrl = url;
+  let pageCount = 0;
+  const MAX_PAGES = 10; // safety cap: ~25/page × 10 = up to ~250, plenty for a 100-entry request
+
+  while (nextUrl && allResults.length < limit && pageCount < MAX_PAGES) {
+    const html = await cachedFetch(nextUrl);
+    const $ = cheerio.load(html);
+    const pageResults = parseSearchResults($, Infinity); // take everything on this page; slice to limit at the end
+    if (!pageResults.length) break; // empty page — nothing more to find
+
+    for (const r of pageResults) allResults.push(r);
+
+    const nextHref = $(".next-button a").first().attr("href") || $("a[rel~='next']").first().attr("href");
+    const resolvedNext = nextHref ? (nextHref.startsWith("http") ? nextHref : `${BASE_URL}${nextHref}`) : null;
+    if (!resolvedNext || resolvedNext === nextUrl) break; // no next link, or Reddit looped back — stop
+    nextUrl = resolvedNext;
+    pageCount++;
+  }
+
+  return allResults.slice(0, limit);
 }
 
 function parseComments($, container) {
