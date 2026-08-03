@@ -610,6 +610,10 @@
     return apiFetch("/api/craigslist/post?url=" + encodeURIComponent(item.link));
   }
 
+  function expandWebPage(item) {
+    return apiFetch("/api/webpage?url=" + encodeURIComponent(item.link));
+  }
+
   function timeAgo(unixSeconds) {
     if (!unixSeconds) return "";
     var diff = Date.now() / 1000 - unixSeconds;
@@ -878,7 +882,7 @@
         e.preventDefault();
         if (expanded) { expandBox.innerHTML = ""; expanded = false; return; }
         expanded = true;
-        expandBox.innerHTML = '<p class="entry__body">Loading full listing…</p>';
+        expandBox.innerHTML = '<p class="entry__body">Loading full content…</p>';
         opts.expand(item)
           .then(function (full) {
             expandBox.innerHTML = "";
@@ -901,7 +905,7 @@
             }
           })
           .catch(function (err) {
-            expandBox.innerHTML = '<p class="entry__body">Could not load full listing (' + err.message + '). Craigslist\'s blocking isn\'t fully predictable even through a proxy — the "View source" link still opens it directly.</p>';
+            expandBox.innerHTML = '<p class="entry__body">Could not load full content (' + err.message + '). The "View source" link above still opens it directly.</p>';
           });
       });
     } else {
@@ -1045,6 +1049,7 @@
               bodyFor: function (item) { return item.snippet || ""; },
               postedFor: function (item) { return formatPosted(item.date); },
               viewLabel: "View source ↗",
+              expand: expandWebPage,
             } }; })
             .catch(function (err) { return { label: "Web", list: [], error: err.message }; })
         );
@@ -1105,6 +1110,7 @@
         bodyFor: function (item) { return item.snippet || ""; },
         postedFor: function (item) { return formatPosted(item.date); },
         viewLabel: "View source ↗",
+        expand: expandWebPage,
       });
       els.statusLine.setAttribute("data-error", "false");
       els.statusLine.textContent = result.list.length + " " + (result.list.length === 1 ? "entry" : "entries") + " logged";
