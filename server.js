@@ -3,6 +3,7 @@ import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
 import { searchCraigslist, fetchCraigslistPost } from "./craigslist.js";
 import { webSearch, webSearchSmart, timeRangeToTbs } from "./websearch.js";
 import { collectKeys } from "./keys.js";
+import { fetchWebPageContent } from "./webpage.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -138,6 +139,20 @@ app.get("/api/websearch", async (req, res) => {
       results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t) });
     }
     res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// Expands a general Web/university search result's actual page content.
+// Genuinely public pages, no login wall — same category as Reddit/Craigslist,
+// not used for X/LinkedIn/Facebook discovery results (see webpage.js).
+app.get("/api/webpage", async (req, res) => {
+  try {
+    const { url } = req.query;
+    if (!url) return res.status(400).json({ error: "missing url param" });
+    const page = await fetchWebPageContent(url);
+    res.json(page);
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
