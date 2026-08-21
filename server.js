@@ -83,11 +83,11 @@ app.get("/api/post", async (req, res) => {
 // -----------------------------------------------------------------------
 app.get("/api/craigslist", async (req, res) => {
   try {
-    const { city, category = "", q, limit = 25, t = "", gl = "", orTerms = "" } = req.query;
+    const { city, category = "", q, limit = 25, t = "", gl = "", orTerms = "", sort = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
     const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const results = await searchCraigslist(city, category, q, {
-      gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives,
+      gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives, sort,
     });
     res.json({ city: city || "any", category, query: q, count: results.length, results });
   } catch (err) {
@@ -123,7 +123,7 @@ const BROAD_DOMAINS = [
 
 app.get("/api/websearch", async (req, res) => {
   try {
-    const { q, filter = "", num = 10, gl = "", t = "", orTerms = "" } = req.query;
+    const { q, filter = "", num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
     if (!q) return res.status(400).json({ error: "missing q param" });
     const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
     const domainAlternatives = filter === "__broad__" ? BROAD_DOMAINS.map((d) => `site:${d}`) : [];
@@ -133,10 +133,10 @@ app.get("/api/websearch", async (req, res) => {
     if (domainAlternatives.length > 1 || keywordAlternatives.length > 1) {
       results = await webSearchSmart(q, {
         domainAlternatives: domainAlternatives.length ? domainAlternatives : [simpleFilter].filter(Boolean),
-        keywordAlternatives, num: Number(num), gl, tbs: timeRangeToTbs(t),
+        keywordAlternatives, num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
       });
     } else {
-      results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+      results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
     }
     res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
   } catch (err) {
@@ -171,7 +171,7 @@ const DISCOVERY_DOMAINS = { x: "x.com", linkedin: "linkedin.com", facebook: "fac
 
 app.get("/api/discover", async (req, res) => {
   try {
-    const { platform, q, num = 10, gl = "", t = "", orTerms = "" } = req.query;
+    const { platform, q, num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
     const domain = DISCOVERY_DOMAINS[platform];
     if (!domain) return res.status(400).json({ error: "platform must be one of: x, linkedin, facebook" });
     if (!q) return res.status(400).json({ error: "missing q param" });
@@ -181,10 +181,10 @@ app.get("/api/discover", async (req, res) => {
     if (keywordAlternatives.length > 1) {
       results = await webSearchSmart(q, {
         domainAlternatives: [`site:${domain}`], keywordAlternatives,
-        num: Number(num), gl, tbs: timeRangeToTbs(t),
+        num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
       });
     } else {
-      results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t) });
+      results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
     }
     res.json({ platform, query: q, count: results.length, results });
   } catch (err) {
