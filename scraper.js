@@ -20,10 +20,32 @@ function throttledGet(url) {
   return queue;
 }
 
+// Reddit began requiring login for old.reddit.com's logged-out experience
+// starting ~July 2026 (announced June 30, 2026, framed as an anti-scraping
+// measure). When that happens, a request that used to return search/listing
+// HTML instead gets redirected to a login page, or the page includes a
+// login prompt instead of the expected content. Detecting this explicitly
+// turns a silent "0 results" into a clear, honest error instead of looking
+// like a bug in the query or parser.
+function looksLikeLoginWall(html, finalUrl) {
+  if (finalUrl && /\/login\b/i.test(finalUrl)) return true;
+  if (!html) return false;
+  return (
+    /name=["']?dest["']?/i.test(html) && /login/i.test(html) && /<form[^>]*login/i.test(html)
+  ) || /you must log ?in/i.test(html) || /log in to continue/i.test(html);
+}
+
 async function cachedFetch(url) {
   const hit = cache.get(url);
   if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.html;
   const res = await throttledGet(url);
+  const finalUrl = (res.request && res.request.res && res.request.res.responseUrl) || (res.request && res.request.responseURL) || null;
+  if (looksLikeLoginWall(res.data, finalUrl)) {
+    throw new Error(
+      "Reddit is requiring login to view this page (old.reddit.com's logged-out access was restricted starting ~July 2026). " +
+      "This scraper only reads logged-out public pages, so it can no longer reach this content — see the conversation notes for options."
+    );
+  }
   cache.set(url, { html: res.data, at: Date.now() });
   return res.data;
 }
