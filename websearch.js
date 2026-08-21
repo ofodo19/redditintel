@@ -10,10 +10,14 @@ import { collectKeys, makeRotator } from "./keys.js";
 const serperKeys = collectKeys("SERPER_API_KEY");
 const serperRotator = makeRotator(serperKeys);
 
-async function serperRequest(query, num, gl, tbs) {
+async function serperRequest(query, num, gl, tbs, sort) {
   const body = { q: query, num };
   if (gl) body.gl = gl;
-  if (tbs) body.tbs = tbs;
+  // "sbd:1" is Google's own sort-by-date modifier (same one Google's web UI
+  // uses under Tools > Sort by > Recent) — appended alongside any date-range
+  // tbs value, e.g. "qdr:w,sbd:1" for "past week, newest first".
+  const tbsParts = [tbs, sort === "new" ? "sbd:1" : null].filter(Boolean);
+  if (tbsParts.length) body.tbs = tbsParts.join(",");
 
   let lastErr;
   const totalKeys = serperRotator.all().length;
@@ -69,7 +73,7 @@ function extractGoogleDate(item) {
   return m ? m[1] : null;
 }
 
-async function googleRequest(query, num, gl) {
+async function googleRequest(query, num, gl, sort) {
   if (!GOOGLE_CSE_ID) throw new Error("Google Custom Search: GOOGLE_CSE_ID is not set");
   let lastErr;
   const totalKeys = googleRotator.all().length;
@@ -79,6 +83,7 @@ async function googleRequest(query, num, gl) {
     try {
       const params = { key, cx: GOOGLE_CSE_ID, q: query, num: Math.min(num, 10) };
       if (gl) params.gl = gl;
+      if (sort === "new") params.sort = "date"; // Google Custom Search's real newest-first sort
       const res = await axios.get("https://www.googleapis.com/customsearch/v1", {
         params, timeout: 15000, validateStatus: () => true,
       });
@@ -138,12 +143,12 @@ function buildVariants(base, domainAlts, keywordAlts) {
   return variants;
 }
 
-export async function webSearchSmart(base, { domainAlternatives = [], keywordAlternatives = [], num = 10, gl = "", tbs } = {}) {
+export async function webSearchSmart(base, { domainAlternatives = [], keywordAlternatives = [], num = 10, gl = "", tbs, sort } = {}) {
   const variants = buildVariants(base, domainAlternatives, keywordAlternatives);
   const perVariantNum = Math.max(3, Math.ceil(num / variants.length));
 
   const settled = await Promise.allSettled(
-    variants.map((v) => webSearch(v.query, { filter: v.filter, num: perVariantNum, gl, tbs }))
+    variants.map((v) => webSearch(v.query, { filter: v.filter, num: perVariantNum, gl, tbs, sort }))
   );
 
   const merged = [];
@@ -171,17 +176,17 @@ function domainsFromFilter(filter) {
   return matches.map((m) => m.replace("site:", "").toLowerCase());
 }
 
-async function runProviders(query, num, gl, tbs) {
+async function runProviders(query, num, gl, tbs, sort) {
   if (serperRotator.all().length) {
     try {
-      return await serperRequest(query, num, gl, tbs);
+      return await serperRequest(query, num, gl, tbs, sort);
     } catch (err) {
       if (!googleRotator.all().length) throw err;
       // fall through to Google below
     }
   }
   if (googleRotator.all().length) {
-    return await googleRequest(query, num, gl); // Google CSE has no native tbs equivalent
+    return await googleRequest(query, num, gl, sort);
   }
   throw new Error(
     "No web-search provider configured. Set SERPER_API_KEY (or _1, _2, ...) " +
@@ -196,12 +201,13 @@ async function runProviders(query, num, gl, tbs) {
 //           appended to the query as-is.
 //   gl:     two-letter country code ("us","ca","gb","au").
 //   tbs:    Google/Serper's native time filter (use timeRangeToTbs()).
+//   sort:   "new" for newest-first, anything else (or omitted) for relevance.
 // -----------------------------------------------------------------------
-export async function webSearch(query, { filter, num = 10, gl = "", tbs } = {}) {
+export async function webSearch(query, { filter, num = 10, gl = "", tbs, sort } = {}) {
   const fullQuery = filter ? `${query} ${filter}` : query;
 
   try {
-    return await runProviders(fullQuery, num, gl, tbs);
+    return await runProviders(fullQuery, num, gl, tbs, sort);
   } catch (err) {
     const msg = String((err && err.message) || "");
     // Some accounts reject the site: operator itself (not just compound OR
@@ -210,7 +216,7 @@ export async function webSearch(query, { filter, num = 10, gl = "", tbs } = {}) 
     // operator at all, then filter the results ourselves by domain.
     if (filter && /not allowed for free accounts/i.test(msg)) {
       const domains = domainsFromFilter(filter);
-      const raw = await runProviders(query, num, gl, tbs); // plain query, no operator
+      const raw = await runProviders(query, num, gl, tbs, sort); // plain query, no operator
       if (!domains.length) return raw;
       const filtered = raw.filter((r) =>
         domains.some((d) => (r.link || "").toLowerCase().includes(d.replace(/^www\./, "")))
