@@ -14,7 +14,7 @@ import { fetchWithRetry } from "./proxy.js";
 // and merged — same coverage, no compound query ever sent.
 // -----------------------------------------------------------------------
 
-export async function searchCraigslist(cities, extraKeywords, query, { gl = "", tbs, num = 25, keywordAlternatives = [] } = {}) {
+export async function searchCraigslist(cities, extraKeywords, query, { gl = "", tbs, num = 25, keywordAlternatives = [], sort } = {}) {
   const cityList = (cities || "").split(",").map((c) => c.trim()).filter(Boolean);
   const domainAlternatives = (cityList.length ? cityList : ["www"]).map((c) => `site:${c}.craigslist.org`);
 
@@ -23,9 +23,9 @@ export async function searchCraigslist(cities, extraKeywords, query, { gl = "", 
 
   let results;
   if (domainAlternatives.length > 1 || keywordAlternatives.length > 1) {
-    results = await webSearchSmart(base, { domainAlternatives, keywordAlternatives, num, gl, tbs });
+    results = await webSearchSmart(base, { domainAlternatives, keywordAlternatives, num, gl, tbs, sort });
   } else {
-    results = await webSearch(base, { filter: domainAlternatives[0], num, gl, tbs });
+    results = await webSearch(base, { filter: domainAlternatives[0], num, gl, tbs, sort });
   }
 
   return results.map((r) => ({
@@ -41,10 +41,9 @@ export async function searchCraigslist(cities, extraKeywords, query, { gl = "", 
 // Expand one individual listing's full body text. Unlike bulk search (which
 // Craigslist blocks from cloud IPs, hence the search-backed approach above),
 // a single request for one specific post a person actually clicked on is a
-// much lighter footprint — same category as Reddit's fetchPost(), and
-// routed through the same PROXY_API_KEY proxy for the same reason.
-// This can still fail even with a proxy configured — Craigslist's blocking
-// isn't perfectly predictable — so callers should show a clear error rather
+// much lighter footprint — same category as Reddit's fetchPost().
+// This can still fail — Craigslist's blocking isn't perfectly predictable —
+// so callers should show a clear error rather
 // than assume it always works.
 // -----------------------------------------------------------------------
 export async function fetchCraigslistPost(url) {
