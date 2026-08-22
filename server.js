@@ -32,6 +32,16 @@ app.use((req, res, next) => {
   next();
 });
 
+// Search results should never be cached/revalidated (304) by the browser —
+// every fetch should be a real, fresh round trip. Express sets an ETag by
+// default, which was causing the browser to silently reuse old responses
+// instead of showing what the server actually returns right now.
+app.set("etag", false);
+app.use((req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
 app.use((req, res, next) => {
   if (!validApiKeys.length) return next(); // no key configured = open (fine only on pure loopback)
   if (!validApiKeys.includes(req.headers["x-api-key"])) {
