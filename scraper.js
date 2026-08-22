@@ -166,9 +166,13 @@ export async function searchReddit(query, { subreddit, sort = "relevance", limit
   let nextUrl = url;
   let pageCount = 0;
   const MAX_PAGES = 10; // safety cap: ~25/page × 10 = up to ~250, plenty for a 100-entry request
+  let lastHtml = null;
+  let lastUrl = url;
 
   while (nextUrl && allResults.length < limit && pageCount < MAX_PAGES) {
     const html = await cachedFetch(nextUrl);
+    lastHtml = html;
+    lastUrl = nextUrl;
     const $ = cheerio.load(html);
     const pageResults = parseSearchResults($, Infinity); // take everything on this page; slice to limit at the end
     if (!pageResults.length) break; // empty page — nothing more to find
@@ -182,7 +186,29 @@ export async function searchReddit(query, { subreddit, sort = "relevance", limit
     pageCount++;
   }
 
-  return allResults.slice(0, limit);
+  const results = allResults.slice(0, limit);
+
+  // If we came back completely empty, attach a look at what Reddit actually
+  // sent — non-enumerable so it doesn't show up in normal array iteration/
+  // JSON.stringify of the array itself, but the /api/search route reads it
+  // explicitly to include as a `debug` field in the response.
+  if (results.length === 0 && lastHtml) {
+    const $ = cheerio.load(lastHtml);
+    const pageTitle = $("title").first().text().trim();
+    const bodyText = $("body").text().replace(/\s+/g, " ").trim();
+    Object.defineProperty(results, "_debug", {
+      value: {
+        fetchedUrl: lastUrl,
+        pageTitle,
+        htmlLength: lastHtml.length,
+        bodySnippet: bodyText.slice(0, 400),
+        mentionsLogin: /log ?in|sign ?in/i.test(pageTitle) || /log ?in|sign ?in/i.test(bodyText.slice(0, 1000)),
+      },
+      enumerable: false,
+    });
+  }
+
+  return results;
 }
 
 function parseComments($, container) {
