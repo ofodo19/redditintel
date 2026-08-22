@@ -1,217 +1,259 @@
-import express from "express";
-import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
-import { searchCraigslist, fetchCraigslistPost } from "./craigslist.js";
-import { webSearch, webSearchSmart, timeRangeToTbs } from "./websearch.js";
-import { collectKeys } from "./keys.js";
-import { fetchWebPageContent } from "./webpage.js";
+import * as cheerio from "cheerio";
+import { fetchWithRetry } from "./proxy.js";
 
-const app = express();
-const PORT = process.env.PORT || 3000;
+const BASE_URL = "https://old.reddit.com";
+const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set a real contact
+const MIN_REQUEST_GAP_MS = 1500;
+const CACHE_TTL_MS = 60 * 1000;
 
-// -----------------------------------------------------------------------
-// Privacy / access control
-// -----------------------------------------------------------------------
-// Set one or more before starting the server:
-//   API_KEY=some-long-random-string node server.js
-// or several, e.g. on Render's Environment tab:
-//   API_KEY_1=key-for-my-phone
-//   API_KEY_2=key-for-backup-device
-// Any of them will be accepted — useful if you want a separate key per
-// device without having to update every device when you rotate one.
-// The app (webapp/index.html) sends whichever one you configure it with
-// back as an `x-api-key` header.
-const validApiKeys = collectKeys("API_KEY");
+let lastRequestAt = 0;
+let queue = Promise.resolve();
+const cache = new Map();
 
-app.use((req, res, next) => {
-  // CORS: required so the WebView app (loaded from a file:// or app://
-  // origin) is allowed to call this server at all. This does not gate
-  // *who* can call the API — the API key check below does that.
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "x-api-key, Content-Type");
-  if (req.method === "OPTIONS") return res.sendStatus(204);
-  next();
-});
+function throttledGet(url) {
+  queue = queue.then(async () => {
+    const wait = Math.max(0, lastRequestAt + MIN_REQUEST_GAP_MS - Date.now());
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastRequestAt = Date.now();
+    return fetchWithRetry(url, { "User-Agent": USER_AGENT });
+  });
+  return queue;
+}
 
-// Search results should never be cached/revalidated (304) by the browser —
-// every fetch should be a real, fresh round trip. Express sets an ETag by
-// default, which was causing the browser to silently reuse old responses
-// instead of showing what the server actually returns right now.
-app.set("etag", false);
-app.use((req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
-});
+// Reddit began requiring login for old.reddit.com's logged-out experience
+// starting ~July 2026 (announced June 30, 2026, framed as an anti-scraping
+// measure). When that happens, a request that used to return search/listing
+// HTML instead gets redirected to a login page, or the page includes a
+// login prompt instead of the expected content. Detecting this explicitly
+// turns a silent "0 results" into a clear, honest error instead of looking
+// like a bug in the query or parser.
+function looksLikeLoginWall(html, finalUrl) {
+  if (finalUrl && /\/login\b/i.test(finalUrl)) return true;
+  if (!html) return false;
+  return (
+    /name=["']?dest["']?/i.test(html) && /login/i.test(html) && /<form[^>]*login/i.test(html)
+  ) || /you must log ?in/i.test(html) || /log in to continue/i.test(html);
+}
 
-app.use((req, res, next) => {
-  if (!validApiKeys.length) return next(); // no key configured = open (fine only on pure loopback)
-  if (!validApiKeys.includes(req.headers["x-api-key"])) {
-    return res.status(401).json({ error: "missing or invalid API key" });
+async function cachedFetch(url) {
+  const hit = cache.get(url);
+  if (hit && Date.now() - hit.at < CACHE_TTL_MS) return hit.html;
+  const res = await throttledGet(url);
+  const finalUrl = (res.request && res.request.res && res.request.res.responseUrl) || (res.request && res.request.responseURL) || null;
+  if (looksLikeLoginWall(res.data, finalUrl)) {
+    throw new Error(
+      "Reddit is requiring login to view this page (old.reddit.com's logged-out access was restricted starting ~July 2026). " +
+      "This scraper only reads logged-out public pages, so it can no longer reach this content — see the conversation notes for options."
+    );
   }
-  next();
-});
+  cache.set(url, { html: res.data, at: Date.now() });
+  return res.data;
+}
 
-// -----------------------------------------------------------------------
-// Reddit routes
-// -----------------------------------------------------------------------
-app.get("/api/subreddit/:name", async (req, res) => {
-  try {
-    const { name } = req.params;
-    const { sort = "hot", limit = 25, t = "" } = req.query;
-    const posts = await fetchSubreddit(name, sort, Number(limit), t);
-    res.json({ subreddit: name, sort, count: posts.length, posts });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
+// ---------------------------------------------------------------------------
+// Shared parsing helpers
+// ---------------------------------------------------------------------------
 
-app.get("/api/search", async (req, res) => {
-  try {
-    const { q, subreddit, sort = "relevance", limit = 25, t = "" } = req.query;
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const results = await searchReddit(q, { subreddit, sort, limit: Number(limit), timeRange: t });
-    res.json({ query: q, subreddit: subreddit || null, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-app.get("/api/post", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) return res.status(400).json({ error: "missing url param" });
-    const post = await fetchPost(url);
-    res.json(post);
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// -----------------------------------------------------------------------
-// Craigslist route — search-backed via Serper/Google (see craigslist.js
-// for why: direct requests to craigslist.org from Render were
-// timing out/403-ing, same IP-blocking issue Reddit had).
-// -----------------------------------------------------------------------
-app.get("/api/craigslist", async (req, res) => {
-  try {
-    const { city, category = "", q, limit = 25, t = "", gl = "", orTerms = "", sort = "" } = req.query;
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const results = await searchCraigslist(city, category, q, {
-      gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives, sort,
+/** Parses "thing"-style listing rows (subreddit hot/new/top/rising pages). */
+function parseListingThings($, limit) {
+  const posts = [];
+  $("div.thing[data-fullname]").each((_, el) => {
+    if (posts.length >= limit) return;
+    const $el = $(el);
+    posts.push({
+      id: $el.attr("data-fullname"),
+      title: $el.find("a.title").first().text().trim(),
+      url: $el.attr("data-url"),
+      permalink: $el.attr("data-permalink"),
+      author: $el.attr("data-author"),
+      score: Number($el.attr("data-score")) || 0,
+      numComments: Number($el.attr("data-comments-count")) || 0,
+      createdUtc: Number($el.attr("data-timestamp")) / 1000 || null,
+      subreddit: $el.attr("data-subreddit"),
     });
-    res.json({ city: city || "any", category, query: q, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
+  });
+  return posts;
+}
 
-// Expands one specific Craigslist listing's full body text — a single
-// request for a post someone actually clicked, not bulk scraping, so it's
-// worth trying even though bulk listing search had to move to Serper/Google.
-app.get("/api/craigslist/post", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) return res.status(400).json({ error: "missing url param" });
-    const post = await fetchCraigslistPost(url);
-    res.json(post);
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
+/** Parses search-results-page rows, which use a different wrapper than listings. */
+function parseSearchResults($, limit) {
+  const results = [];
+  // Old Reddit's search page wraps each hit in .search-result-link, not .thing —
+  // this was the bug causing search to always return zero results.
+  $("div.search-result-link").each((_, el) => {
+    if (results.length >= limit) return;
+    const $el = $(el);
+    const titleLink = $el.find("a.search-title").first();
+    const titleHref = titleLink.attr("href") || "";
+    const scoreText = $el.find(".search-score").first().text().trim(); // e.g. "42 points"
+    const commentsText = $el.find(".search-comments").first().text().trim(); // e.g. "13 comments"
+    const commentsHref = $el.find(".search-comments").first().attr("href") || "";
 
-// -----------------------------------------------------------------------
-// General web search (Serper and/or Google Custom Search — see websearch.js)
-// -----------------------------------------------------------------------
-// The "deep research" scope used to be one compound query like
-// "(site:a OR site:b OR ...)" — Serper's free tier rejects that pattern.
-// Client now sends filter=__broad__ as a sentinel, and this fans it out
-// into separate simple per-site queries instead.
-const BROAD_DOMAINS = [
-  "surveycircle.com", "callforparticipants.com", "findparticipants.com",
-  "prolific.co", "respondent.io", "edu", "reddit.com/r/SampleSize",
-];
-
-app.get("/api/websearch", async (req, res) => {
-  try {
-    const { q, filter = "", num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const domainAlternatives = filter === "__broad__" ? BROAD_DOMAINS.map((d) => `site:${d}`) : [];
-    const simpleFilter = filter === "__broad__" ? "" : filter;
-
-    let results;
-    if (domainAlternatives.length > 1 || keywordAlternatives.length > 1) {
-      results = await webSearchSmart(q, {
-        domainAlternatives: domainAlternatives.length ? domainAlternatives : [simpleFilter].filter(Boolean),
-        keywordAlternatives, num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
-      });
+    // The title link's href is NOT reliably the comments page — for link
+    // posts (anything submitting an external URL) it points to that
+    // external URL instead, which is what caused clicking a result to load
+    // the wrong thing (e.g. the subreddit's own front page/sidebar, if the
+    // href happened to resolve there). data-permalink (when present) and
+    // the "N comments" link are both reliably the actual thread URL
+    // regardless of post type, so prefer those over the title's href.
+    const dataPermalink = $el.attr("data-permalink");
+    let permalink;
+    if (dataPermalink) {
+      permalink = dataPermalink;
+    } else if (/\/comments\//.test(commentsHref)) {
+      permalink = commentsHref;
+    } else if (/\/comments\//.test(titleHref)) {
+      permalink = titleHref;
     } else {
-      results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
+      permalink = titleHref; // last resort — may be an external link for link-posts
     }
-    res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
 
-// Expands a general Web/university search result's actual page content.
-// Genuinely public pages, no login wall — same category as Reddit/Craigslist,
-// not used for X/LinkedIn/Facebook discovery results (see webpage.js).
-app.get("/api/webpage", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) return res.status(400).json({ error: "missing url param" });
-    const page = await fetchWebPageContent(url);
-    res.json(page);
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// -----------------------------------------------------------------------
-// Discovery search for X / LinkedIn / Facebook — stays entirely on
-// Google/Serper's side of the fence (same mechanism as Web/Craigslist
-// above: a "site:x.com your query" search). This never logs into or
-// directly requests those platforms, so it doesn't carry the ToS/login-wall
-// risk a direct scrape would — it's the same as a person Googling
-// "site:x.com keyword" themselves. Only shows whatever's publicly indexed;
-// pair with the launcher buttons in the app for live, logged-in browsing.
-// -----------------------------------------------------------------------
-const DISCOVERY_DOMAINS = { x: "x.com", linkedin: "linkedin.com", facebook: "facebook.com" };
-
-app.get("/api/discover", async (req, res) => {
-  try {
-    const { platform, q, num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
-    const domain = DISCOVERY_DOMAINS[platform];
-    if (!domain) return res.status(400).json({ error: "platform must be one of: x, linkedin, facebook" });
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-
-    let results;
-    if (keywordAlternatives.length > 1) {
-      results = await webSearchSmart(q, {
-        domainAlternatives: [`site:${domain}`], keywordAlternatives,
-        num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
-      });
+    // Prefer a real timestamp: data-timestamp if the row happens to carry
+    // one, else the <time datetime="..."> ISO string Old Reddit renders
+    // next to "submitted X ago" on search result rows.
+    let createdUtc = null;
+    const dataTimestamp = $el.attr("data-timestamp");
+    if (dataTimestamp) {
+      createdUtc = Number(dataTimestamp) / 1000;
     } else {
-      results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
+      const iso = $el.find("time").first().attr("datetime");
+      if (iso) {
+        const parsed = Date.parse(iso);
+        if (!isNaN(parsed)) createdUtc = parsed / 1000;
+      }
     }
-    res.json({ platform, query: q, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
+
+    results.push({
+      id: $el.attr("data-fullname") || permalink,
+      title: titleLink.text().trim(),
+      permalink,
+      isExternalLink: !/\/comments\//.test(permalink), // true = link post, no reddit thread to expand
+      author: $el.attr("data-author") || $el.find(".search-author a").first().text().trim() || null,
+      score: parseInt(scoreText, 10) || 0,
+      numComments: parseInt(commentsText, 10) || 0,
+      createdUtc,
+      subreddit: $el.attr("data-subreddit") || ($el.find(".search-subreddit-link").first().text().trim() || "").replace(/^r\//, ""),
+    });
+  });
+  return results;
+}
+
+// ---------------------------------------------------------------------------
+// Public API
+// ---------------------------------------------------------------------------
+
+export async function fetchSubreddit(subreddit, sort = "hot", limit = 25, timeRange = "") {
+  let url = `${BASE_URL}/r/${encodeURIComponent(subreddit)}/${sort}/`;
+  if (timeRange && (sort === "top" || sort === "controversial")) {
+    url += `?t=${encodeURIComponent(timeRange)}`;
   }
-});
+  const html = await cachedFetch(url);
+  const $ = cheerio.load(html);
+  return parseListingThings($, limit);
+}
 
-app.get("/api/health", (req, res) => res.json({ ok: true }));
+export async function searchReddit(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+  const base = subreddit ? `${BASE_URL}/r/${encodeURIComponent(subreddit)}` : BASE_URL;
+  let url = `${base}/search/?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
+  if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
 
-// Bind to all interfaces so it's reachable on your LAN/Tailscale — but see
-// server/README.md before doing this on anything other than a trusted
-// private network.
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Signal Log server running on port ${PORT}`);
-  console.log(
-    validApiKeys.length
-      ? `${validApiKeys.length} API key(s) accepted.`
-      : "WARNING: no API_KEY set — anyone reaching this address can use it."
-  );
-});
+  // Old Reddit's search page only returns ~25 results per page — this was
+  // the cause of results seeming to cap out around ~22 regardless of the
+  // requested limit. Follow the page's own "next" pagination link until we
+  // have enough results or run out of pages, same as scrolling/clicking
+  // "next" manually would.
+  const allResults = [];
+  let nextUrl = url;
+  let pageCount = 0;
+  const MAX_PAGES = 10; // safety cap: ~25/page × 10 = up to ~250, plenty for a 100-entry request
+  let lastHtml = null;
+  let lastUrl = url;
+
+  while (nextUrl && allResults.length < limit && pageCount < MAX_PAGES) {
+    const html = await cachedFetch(nextUrl);
+    lastHtml = html;
+    lastUrl = nextUrl;
+    const $ = cheerio.load(html);
+    const pageResults = parseSearchResults($, Infinity); // take everything on this page; slice to limit at the end
+    if (!pageResults.length) break; // empty page — nothing more to find
+
+    for (const r of pageResults) allResults.push(r);
+
+    const nextHref = $(".next-button a").first().attr("href") || $("a[rel~='next']").first().attr("href");
+    const resolvedNext = nextHref ? (nextHref.startsWith("http") ? nextHref : `${BASE_URL}${nextHref}`) : null;
+    if (!resolvedNext || resolvedNext === nextUrl) break; // no next link, or Reddit looped back — stop
+    nextUrl = resolvedNext;
+    pageCount++;
+  }
+
+  const results = allResults.slice(0, limit);
+
+  // If we came back completely empty, attach a look at what Reddit actually
+  // sent — non-enumerable so it doesn't show up in normal array iteration/
+  // JSON.stringify of the array itself, but the /api/search route reads it
+  // explicitly to include as a `debug` field in the response.
+  if (results.length === 0 && lastHtml) {
+    const $ = cheerio.load(lastHtml);
+    const pageTitle = $("title").first().text().trim();
+    const bodyText = $("body").text().replace(/\s+/g, " ").trim();
+    Object.defineProperty(results, "_debug", {
+      value: {
+        fetchedUrl: lastUrl,
+        pageTitle,
+        htmlLength: lastHtml.length,
+        bodySnippet: bodyText.slice(0, 400),
+        mentionsLogin: /log ?in|sign ?in/i.test(pageTitle) || /log ?in|sign ?in/i.test(bodyText.slice(0, 1000)),
+      },
+      enumerable: false,
+    });
+  }
+
+  return results;
+}
+
+function parseComments($, container) {
+  const comments = [];
+  container.children("div.comment").each((_, el) => {
+    const $c = $(el);
+    if ($c.hasClass("deleted")) return;
+    const body = $c.find("> .entry .usertext-body .md").first().text().trim();
+    const childContainer = $c.find("> .child > .sitetable").first();
+    comments.push({
+      id: $c.attr("data-fullname"),
+      author: $c.attr("data-author"),
+      score: Number($c.attr("data-score")) || 0,
+      body,
+      replies: childContainer.length ? parseComments($, childContainer) : [],
+    });
+  });
+  return comments;
+}
+
+export async function fetchPost(permalinkOrUrl) {
+  const url = permalinkOrUrl.startsWith("http")
+    ? permalinkOrUrl.replace("https://www.reddit.com", BASE_URL).replace("https://reddit.com", BASE_URL)
+    : `${BASE_URL}${permalinkOrUrl}`;
+  const html = await cachedFetch(url);
+  const $ = cheerio.load(html);
+  const postEl = $("div.thing[data-fullname]").first();
+  // IMPORTANT: scope selftext/title to postEl, not the whole page. The
+  // subreddit's sidebar description lives in an element with the exact
+  // same classes (.usertext-body .md) and appears earlier in the raw HTML
+  // than the post itself — searching the whole page with $(...) instead of
+  // postEl.find(...) was grabbing the sidebar's "Welcome to r/X..." text
+  // instead of the actual post body. This was the cause of search results
+  // seeming to open the subreddit instead of the real post.
+  const post = {
+    id: postEl.attr("data-fullname"),
+    title: postEl.find("a.title").first().text().trim() || $("a.title").first().text().trim(),
+    author: postEl.attr("data-author"),
+    score: Number(postEl.attr("data-score")) || 0,
+    selftext: postEl.find(".usertext-body .md").first().text().trim(),
+    subreddit: postEl.attr("data-subreddit"),
+    url: postEl.attr("data-url"),
+    permalink: url,
+  };
+  const topLevelContainer = $(".commentarea > .sitetable").first();
+  post.comments = parseComments($, topLevelContainer);
+  return post;
+}
