@@ -1,0 +1,152 @@
+import * as cheerio from "cheerio";
+import axios from "axios";
+
+// -----------------------------------------------------------------------
+// Fallback for when old.reddit.com's logged-out access is blocked (which
+// started happening ~July 2026 — see conversation notes). Redlib is a
+// self-hostable, open-source Reddit front-end that renders plain
+// server-side HTML (no JS needed to view it), so if you've deployed your
+// own instance and set REDLIB_URL, this module gets tried when the
+// old.reddit.com path fails.
+//
+// Honest caveat carried over from the research that led here: Redlib
+// fetches Reddit's own .json endpoints internally, the same mechanism
+// that's under pressure generally — self-hosting isn't a guaranteed fix,
+// just a reasonable, low-cost thing to try. If it also fails, that
+// failure gets surfaced clearly rather than silently swallowed.
+//
+// Selectors below are taken directly from Redlib's actual template source
+// (github.com/redlib-org/redlib/templates/{search,post,comment,utils}.html)
+// rather than guessed — should stay accurate unless Redlib changes its
+// own markup.
+// -----------------------------------------------------------------------
+
+const REDLIB_URL = (process.env.REDLIB_URL || "").replace(/\/$/, "");
+const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)";
+const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS) || 25000;
+
+export function redlibEnabled() {
+  return Boolean(REDLIB_URL);
+}
+
+async function fetchHtml(url) {
+  const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: REQUEST_TIMEOUT_MS });
+  return res.data;
+}
+
+// Mirrors parseSearchResults()'s output shape in scraper.js, so callers
+// (searchReddit's fallback) don't need to care which source produced it.
+function parseRedlibSearchResults($, limit) {
+  const results = [];
+  $("div.post").each((_, el) => {
+    if (results.length >= limit) return;
+    const $el = $(el);
+    const titleLink = $el.find("h2.post_title a, h1.post_title a").first();
+    const permalink = titleLink.attr("href") || "";
+    const communityLink = $el.find("a.post_subreddit").first();
+    const authorLink = $el.find("a.post_author").first();
+    const createdSpan = $el.find("span.created").first();
+    const scoreEl = $el.find("div.post_score").first();
+    const commentsLink = $el.find("a.post_comments").first();
+
+    results.push({
+      id: $el.attr("id") || permalink,
+      title: titleLink.text().trim(),
+      permalink,
+      isExternalLink: false, // Redlib's post_title link is always the actual thread, unlike old.reddit's title-href quirk
+      author: (authorLink.text().trim() || "").replace(/^u\//, "") || null,
+      score: parseInt((scoreEl.text() || "0").trim(), 10) || 0,
+      numComments: parseInt((commentsLink.text() || "0").trim(), 10) || 0,
+      createdUtc: null, // Redlib gives relative time as text, not a machine timestamp — see rel_time below
+      relTime: createdSpan.text().trim() || null, // e.g. "3 hours ago" — already exactly the format the app displays
+      subreddit: (communityLink.text().trim() || "").replace(/^r\//, ""),
+    });
+  });
+  return results;
+}
+
+export async function searchRedlib(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+  if (!redlibEnabled()) throw new Error("REDLIB_URL is not configured");
+  const base = subreddit ? `${REDLIB_URL}/r/${encodeURIComponent(subreddit)}` : REDLIB_URL;
+  let url = `${base}/search?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
+  if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
+
+  const allResults = [];
+  let nextUrl = url;
+  let pageCount = 0;
+  const MAX_PAGES = 10;
+
+  while (nextUrl && allResults.length < limit && pageCount < MAX_PAGES) {
+    const html = await fetchHtml(nextUrl);
+    const $ = cheerio.load(html);
+    const pageResults = parseRedlibSearchResults($, Infinity);
+    if (!pageResults.length) break;
+    for (const r of pageResults) allResults.push(r);
+
+    // Redlib's own pagination uses ?after=<cursor> in the NEXT link.
+    const nextHref = $("footer a[href*='after=']").first().attr("href");
+    if (!nextHref) break;
+    const resolvedNext = nextHref.startsWith("http") ? nextHref : `${base}/search${nextHref.startsWith("?") ? nextHref : "?" + nextHref}`;
+    if (resolvedNext === nextUrl) break;
+    nextUrl = resolvedNext;
+    pageCount++;
+  }
+
+  return allResults.slice(0, limit).map((r) => ({
+    ...r,
+    permalink: r.permalink.startsWith("http") ? r.permalink : `${REDLIB_URL}${r.permalink}`,
+  }));
+}
+
+function parseOneRedlibComment($, $c) {
+  const author = ($c.find("> details > summary a.comment_author, > details > summary span.comment_author").first().text().trim() || "").replace(/^u\//, "");
+  const scoreText = $c.find("> div.comment_left p.comment_score").first().text().trim();
+  const body = $c.find("> details div.comment_body").first().text().trim();
+  const replyContainer = $c.find("> details > blockquote.replies").first();
+  return {
+    id: $c.attr("id"),
+    author: author || null,
+    score: parseInt(scoreText, 10) || 0,
+    body,
+    replies: replyContainer.length ? parseRedlibComments($, replyContainer) : [],
+  };
+}
+
+function parseRedlibComments($, container) {
+  const comments = [];
+  container.children("div.comment").each((_, el) => {
+    comments.push(parseOneRedlibComment($, $(el)));
+  });
+  return comments;
+}
+
+export async function fetchRedlibPost(permalinkOrUrl) {
+  if (!redlibEnabled()) throw new Error("REDLIB_URL is not configured");
+  const url = permalinkOrUrl.startsWith("http") && permalinkOrUrl.includes(REDLIB_URL)
+    ? permalinkOrUrl
+    : `${REDLIB_URL}${permalinkOrUrl.startsWith("http") ? new URL(permalinkOrUrl).pathname : permalinkOrUrl}`;
+
+  const html = await fetchHtml(url);
+  const $ = cheerio.load(html);
+  const postEl = $("div.post.highlighted").first();
+
+  const post = {
+    id: postEl.attr("id"),
+    title: postEl.find("h1.post_title").first().clone().children("small,a.post_flair").remove().end().text().trim(),
+    author: (postEl.find("a.post_author").first().text().trim() || "").replace(/^u\//, ""),
+    score: parseInt(postEl.find("div.post_score").first().text().trim(), 10) || 0,
+    selftext: postEl.find("div.post_body").first().text().trim(),
+    subreddit: (postEl.find("a.post_subreddit").first().text().trim() || "").replace(/^r\//, ""),
+    permalink: url,
+  };
+
+  // Each top-level comment is wrapped in its own <div class="thread"> per
+  // Redlib's post.html — this is the real structure, confirmed from source
+  // (not guessed), replacing an earlier over-complicated attempt.
+  post.comments = [];
+  $("div.thread > div.comment").each((_, el) => {
+    post.comments.push(parseOneRedlibComment($, $(el)));
+  });
+
+  return post;
+}
