@@ -1,5 +1,6 @@
 import * as cheerio from "cheerio";
 import { fetchWithRetry } from "./proxy.js";
+import { redlibEnabled, searchRedlib, fetchRedlibPost } from "./redlib.js";
 
 const BASE_URL = "https://old.reddit.com";
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set a real contact
@@ -152,7 +153,7 @@ export async function fetchSubreddit(subreddit, sort = "hot", limit = 25, timeRa
   return parseListingThings($, limit);
 }
 
-export async function searchReddit(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+async function searchOldReddit(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
   const base = subreddit ? `${BASE_URL}/r/${encodeURIComponent(subreddit)}` : BASE_URL;
   let url = `${base}/search/?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
   if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
@@ -211,6 +212,30 @@ export async function searchReddit(query, { subreddit, sort = "relevance", limit
   return results;
 }
 
+// Public entry point: tries old.reddit.com first (unchanged behavior when
+// it works). If that throws — most likely the login-wall error — and a
+// self-hosted REDLIB_URL is configured, falls back to it automatically.
+// If Redlib also fails (or isn't configured), the original old.reddit
+// error is what surfaces, since that's the more informative one for
+// diagnosing what's actually happening.
+export async function searchReddit(query, opts = {}) {
+  try {
+    return await searchOldReddit(query, opts);
+  } catch (err) {
+    if (!redlibEnabled()) throw err;
+    try {
+      const results = await searchRedlib(query, opts);
+      Object.defineProperty(results, "_debug", {
+        value: { source: "redlib", fallbackReason: err.message },
+        enumerable: false,
+      });
+      return results;
+    } catch (redlibErr) {
+      throw new Error(`old.reddit.com failed (${err.message}); Redlib fallback also failed (${redlibErr.message})`);
+    }
+  }
+}
+
 function parseComments($, container) {
   const comments = [];
   container.children("div.comment").each((_, el) => {
@@ -229,7 +254,7 @@ function parseComments($, container) {
   return comments;
 }
 
-export async function fetchPost(permalinkOrUrl) {
+async function fetchOldRedditPost(permalinkOrUrl) {
   const url = permalinkOrUrl.startsWith("http")
     ? permalinkOrUrl.replace("https://www.reddit.com", BASE_URL).replace("https://reddit.com", BASE_URL)
     : `${BASE_URL}${permalinkOrUrl}`;
@@ -256,4 +281,20 @@ export async function fetchPost(permalinkOrUrl) {
   const topLevelContainer = $(".commentarea > .sitetable").first();
   post.comments = parseComments($, topLevelContainer);
   return post;
+}
+
+// Public entry point: tries old.reddit.com first, falls back to a
+// self-hosted Redlib instance (if REDLIB_URL is configured) on failure —
+// same pattern as searchReddit above.
+export async function fetchPost(permalinkOrUrl) {
+  try {
+    return await fetchOldRedditPost(permalinkOrUrl);
+  } catch (err) {
+    if (!redlibEnabled()) throw err;
+    try {
+      return await fetchRedlibPost(permalinkOrUrl);
+    } catch (redlibErr) {
+      throw new Error(`old.reddit.com failed (${err.message}); Redlib fallback also failed (${redlibErr.message})`);
+    }
+  }
 }
