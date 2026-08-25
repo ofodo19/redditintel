@@ -92,9 +92,17 @@ export async function searchRedlib(query, { subreddit, sort = "relevance", limit
     pageCount++;
   }
 
+  // Keep permalink as a bare path (e.g. "/r/mit/comments/xxx/slug/"), not
+  // prefixed with the Redlib domain — Redlib mirrors Reddit's own permalink
+  // structure exactly, so this stays consistent with what old.reddit.com
+  // results already look like. That matters for two things: the app's
+  // "View on Reddit ↗" link should always point at real reddit.com
+  // regardless of which source actually served the data, and fetchPost()'s
+  // Redlib-first/old.reddit-fallback logic works uniformly on a bare path
+  // either way.
   return allResults.slice(0, limit).map((r) => ({
     ...r,
-    permalink: r.permalink.startsWith("http") ? r.permalink : `${REDLIB_URL}${r.permalink}`,
+    permalink: r.permalink.startsWith("http") ? new URL(r.permalink).pathname : r.permalink,
   }));
 }
 
