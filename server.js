@@ -42,6 +42,11 @@ app.use((req, res, next) => {
   next();
 });
 
+// Unauthenticated on purpose — this is what an external ping/uptime
+// service hits every few minutes to stop Render's free tier from sleeping
+// this service. No API key needed, no sensitive data returned.
+app.get("/api/health", (req, res) => res.json({ ok: true }));
+
 app.use((req, res, next) => {
   if (!validApiKeys.length) return next(); // no key configured = open (fine only on pure loopback)
   if (!validApiKeys.includes(req.headers["x-api-key"])) {
@@ -203,8 +208,6 @@ app.get("/api/discover", async (req, res) => {
     res.status(502).json({ error: err.message });
   }
 });
-
-app.get("/api/health", (req, res) => res.json({ ok: true }));
 
 // Bind to all interfaces so it's reachable on your LAN/Tailscale — but see
 // server/README.md before doing this on anything other than a trusted
