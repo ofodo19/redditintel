@@ -212,28 +212,55 @@ async function searchOldReddit(query, { subreddit, sort = "relevance", limit = 2
   return results;
 }
 
-// Public entry point: tries old.reddit.com first (unchanged behavior when
-// it works). If that throws — most likely the login-wall error — and a
-// self-hosted REDLIB_URL is configured, falls back to it automatically.
-// If Redlib also fails (or isn't configured), the original old.reddit
-// error is what surfaces, since that's the more informative one for
-// diagnosing what's actually happening.
+// Public entry point: tries Redlib first (if REDLIB_URL is configured) —
+// old.reddit.com's logged-out access has been unreliable (returns an empty
+// JS-shell page instead of throwing, which is why zero results, not just
+// thrown errors, is treated as a reason to try the other source), so
+// Redlib is the priority when available. old.reddit.com is the fallback,
+// tried automatically if Redlib fails, returns nothing, or isn't configured.
 export async function searchReddit(query, opts = {}) {
-  try {
-    return await searchOldReddit(query, opts);
-  } catch (err) {
-    if (!redlibEnabled()) throw err;
+  let firstResults = [];
+  let firstErr = null;
+  let firstSource = null;
+
+  if (redlibEnabled()) {
+    firstSource = "redlib";
     try {
-      const results = await searchRedlib(query, opts);
-      Object.defineProperty(results, "_debug", {
-        value: { source: "redlib", fallbackReason: err.message },
-        enumerable: false,
-      });
-      return results;
-    } catch (redlibErr) {
-      throw new Error(`old.reddit.com failed (${err.message}); Redlib fallback also failed (${redlibErr.message})`);
+      firstResults = await searchRedlib(query, opts);
+    } catch (err) {
+      firstErr = err;
     }
   }
+
+  if (firstResults.length > 0) return firstResults;
+
+  // Redlib wasn't configured, failed, or returned nothing — try old.reddit.com.
+  let secondResults = [];
+  let secondErr = null;
+  try {
+    secondResults = await searchOldReddit(query, opts);
+  } catch (err) {
+    secondErr = err;
+  }
+
+  if (secondResults.length > 0) {
+    if (firstSource) {
+      Object.defineProperty(secondResults, "_debug", {
+        value: { source: "old.reddit.com", fallbackReason: firstErr ? firstErr.message : "Redlib returned 0 results" },
+        enumerable: false,
+      });
+    }
+    return secondResults;
+  }
+
+  // Both came back empty/failed — surface whatever's most informative.
+  if (firstErr && secondErr) {
+    throw new Error(`Redlib failed (${firstErr.message}); old.reddit.com also failed (${secondErr.message})`);
+  }
+  if (secondErr) throw secondErr;
+  // Both "succeeded" with zero results — return old.reddit.com's version
+  // since it carries the diagnostic _debug snippet for further troubleshooting.
+  return secondResults;
 }
 
 function parseComments($, container) {
@@ -283,18 +310,40 @@ async function fetchOldRedditPost(permalinkOrUrl) {
   return post;
 }
 
-// Public entry point: tries old.reddit.com first, falls back to a
-// self-hosted Redlib instance (if REDLIB_URL is configured) on failure —
-// same pattern as searchReddit above.
-export async function fetchPost(permalinkOrUrl) {
+// Strips any domain off a permalink, whether it's an old.reddit.com URL, a
+// Redlib URL, a bare reddit.com URL, or already just a path — since Redlib
+// mirrors Reddit's own permalink structure, the same path works against
+// either source; only the domain differs.
+function extractRedditPath(permalinkOrUrl) {
+  if (!permalinkOrUrl.startsWith("http")) return permalinkOrUrl;
   try {
-    return await fetchOldRedditPost(permalinkOrUrl);
-  } catch (err) {
-    if (!redlibEnabled()) throw err;
+    const u = new URL(permalinkOrUrl);
+    return u.pathname + u.search;
+  } catch (e) {
+    return permalinkOrUrl;
+  }
+}
+
+// Public entry point: tries Redlib first (if configured), falls back to
+// old.reddit.com — same priority as searchReddit above, and for the same
+// reason (old.reddit.com's logged-out access has been unreliable).
+export async function fetchPost(permalinkOrUrl) {
+  const path = extractRedditPath(permalinkOrUrl);
+  let redlibErr = null;
+
+  if (redlibEnabled()) {
     try {
-      return await fetchRedlibPost(permalinkOrUrl);
-    } catch (redlibErr) {
-      throw new Error(`old.reddit.com failed (${err.message}); Redlib fallback also failed (${redlibErr.message})`);
+      const post = await fetchRedlibPost(path);
+      if (post.title || post.comments.length) return post; // looks like real content
+    } catch (err) {
+      redlibErr = err;
     }
+  }
+
+  try {
+    return await fetchOldRedditPost(path);
+  } catch (err) {
+    if (redlibErr) throw new Error(`Redlib failed (${redlibErr.message}); old.reddit.com also failed (${err.message})`);
+    throw err;
   }
 }
