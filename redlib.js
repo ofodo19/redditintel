@@ -23,15 +23,35 @@ import axios from "axios";
 
 const REDLIB_URL = (process.env.REDLIB_URL || "").replace(/\/$/, "");
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)";
-const REQUEST_TIMEOUT_MS = Number(process.env.REQUEST_TIMEOUT_MS) || 25000;
+
+// Render's free tier sleeps a service after ~15 min of no traffic, and
+// waking it back up can take 30-60+ seconds for something like Redlib (a
+// compiled Rust binary in a Docker image — slower to cold-start than a
+// typical Node app). A single ~25s timeout was giving up before a cold
+// start actually finished, which is why this looked like it "only works
+// right after visiting the URL manually" — that visit was the thing
+// waking it up; the app's own request was timing out before that
+// finished. Fixed with two stages: a quick check first (fast when already
+// warm, the common case if you've set up a keep-alive ping), then one
+// patient retry with a much longer timeout if that fails, to cover a cold
+// start that's now actually in progress (the first request is usually
+// what triggers Render to start spinning the container up at all).
+const QUICK_TIMEOUT_MS = Number(process.env.REDLIB_QUICK_TIMEOUT_MS) || 10000;
+const COLD_START_TIMEOUT_MS = Number(process.env.REDLIB_COLD_START_TIMEOUT_MS) || 70000;
 
 export function redlibEnabled() {
   return Boolean(REDLIB_URL);
 }
 
 async function fetchHtml(url) {
-  const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: REQUEST_TIMEOUT_MS });
-  return res.data;
+  try {
+    const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: QUICK_TIMEOUT_MS });
+    return res.data;
+  } catch (err) {
+    // Give it one patient retry — likely a cold start now underway.
+    const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: COLD_START_TIMEOUT_MS });
+    return res.data;
+  }
 }
 
 // Mirrors parseSearchResults()'s output shape in scraper.js, so callers
