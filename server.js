@@ -1,9 +1,9 @@
 import express from "express";
 import { fetchSubreddit, searchReddit, fetchPost } from "./scraper.js";
-import { searchCraigslist, fetchCraigslistPost } from "./craigslist.js";
-import { webSearch, webSearchSmart, timeRangeToTbs } from "./websearch.js";
 import { collectKeys } from "./keys.js";
-import { fetchWebPageContent } from "./webpage.js";
+// Multi-platform search (X / Twitter, Facebook, LinkedIn, Craigslist, General Web, University
+// Research) — ported from the signal2 project. It's a CommonJS package (see platforms/package.json).
+import platformsRouter from "./platforms/routes.js";
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -94,120 +94,12 @@ app.get("/api/post", async (req, res) => {
 });
 
 // -----------------------------------------------------------------------
-// Craigslist route — search-backed via Serper/Google (see craigslist.js
-// for why: direct requests to craigslist.org from Render were
-// timing out/403-ing, same IP-blocking issue Reddit had).
+// X / Twitter, Facebook, LinkedIn, Craigslist, General Web, University Research
 // -----------------------------------------------------------------------
-app.get("/api/craigslist", async (req, res) => {
-  try {
-    const { city, category = "", q, limit = 25, t = "", gl = "", orTerms = "", sort = "" } = req.query;
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const results = await searchCraigslist(city, category, q, {
-      gl, tbs: timeRangeToTbs(t), num: Number(limit), keywordAlternatives, sort,
-    });
-    res.json({ city: city || "any", category, query: q, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// Expands one specific Craigslist listing's full body text — a single
-// request for a post someone actually clicked, not bulk scraping, so it's
-// worth trying even though bulk listing search had to move to Serper/Google.
-app.get("/api/craigslist/post", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) return res.status(400).json({ error: "missing url param" });
-    const post = await fetchCraigslistPost(url);
-    res.json(post);
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// -----------------------------------------------------------------------
-// General web search (Serper and/or Google Custom Search — see websearch.js)
-// -----------------------------------------------------------------------
-// The "deep research" scope used to be one compound query like
-// "(site:a OR site:b OR ...)" — Serper's free tier rejects that pattern.
-// Client now sends filter=__broad__ as a sentinel, and this fans it out
-// into separate simple per-site queries instead.
-const BROAD_DOMAINS = [
-  "surveycircle.com", "callforparticipants.com", "findparticipants.com",
-  "prolific.co", "respondent.io", "edu", "reddit.com/r/SampleSize",
-];
-
-app.get("/api/websearch", async (req, res) => {
-  try {
-    const { q, filter = "", num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-    const domainAlternatives = filter === "__broad__" ? BROAD_DOMAINS.map((d) => `site:${d}`) : [];
-    const simpleFilter = filter === "__broad__" ? "" : filter;
-
-    let results;
-    if (domainAlternatives.length > 1 || keywordAlternatives.length > 1) {
-      results = await webSearchSmart(q, {
-        domainAlternatives: domainAlternatives.length ? domainAlternatives : [simpleFilter].filter(Boolean),
-        keywordAlternatives, num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
-      });
-    } else {
-      results = await webSearch(q, { filter: simpleFilter, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
-    }
-    res.json({ query: q, filter: filter || null, gl: gl || null, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// Expands a general Web/university search result's actual page content.
-// Genuinely public pages, no login wall — same category as Reddit/Craigslist,
-// not used for X/LinkedIn/Facebook discovery results (see webpage.js).
-app.get("/api/webpage", async (req, res) => {
-  try {
-    const { url } = req.query;
-    if (!url) return res.status(400).json({ error: "missing url param" });
-    const page = await fetchWebPageContent(url);
-    res.json(page);
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
-
-// -----------------------------------------------------------------------
-// Discovery search for X / LinkedIn / Facebook — stays entirely on
-// Google/Serper's side of the fence (same mechanism as Web/Craigslist
-// above: a "site:x.com your query" search). This never logs into or
-// directly requests those platforms, so it doesn't carry the ToS/login-wall
-// risk a direct scrape would — it's the same as a person Googling
-// "site:x.com keyword" themselves. Only shows whatever's publicly indexed;
-// pair with the launcher buttons in the app for live, logged-in browsing.
-// -----------------------------------------------------------------------
-const DISCOVERY_DOMAINS = { x: "x.com", linkedin: "linkedin.com", facebook: "facebook.com" };
-
-app.get("/api/discover", async (req, res) => {
-  try {
-    const { platform, q, num = 10, gl = "", t = "", orTerms = "", sort = "" } = req.query;
-    const domain = DISCOVERY_DOMAINS[platform];
-    if (!domain) return res.status(400).json({ error: "platform must be one of: x, linkedin, facebook" });
-    if (!q) return res.status(400).json({ error: "missing q param" });
-    const keywordAlternatives = orTerms ? orTerms.split(",").map((s) => s.trim()).filter(Boolean) : [];
-
-    let results;
-    if (keywordAlternatives.length > 1) {
-      results = await webSearchSmart(q, {
-        domainAlternatives: [`site:${domain}`], keywordAlternatives,
-        num: Number(num), gl, tbs: timeRangeToTbs(t), sort,
-      });
-    } else {
-      results = await webSearch(q, { filter: `site:${domain}`, num: Number(num), gl, tbs: timeRangeToTbs(t), sort });
-    }
-    res.json({ platform, query: q, count: results.length, results });
-  } catch (err) {
-    res.status(502).json({ error: err.message });
-  }
-});
+// Behaves exactly like signal2's /api/search + /api/expand + /api/quota, but mounted here so it
+// doesn't collide with the Reddit routes above (/api/search is Reddit). It sits behind the same
+// API-key check as everything else.
+app.use("/api/platforms", platformsRouter);
 
 // Bind to all interfaces so it's reachable on your LAN/Tailscale — but see
 // server/README.md before doing this on anything other than a trusted
