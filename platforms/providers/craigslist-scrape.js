@@ -13,6 +13,7 @@
 //    ad text — the same class of bug that was fixed for Reddit's expand.
 const cheerio = require('cheerio');
 const scrapedo = require('./scrapedo-multi');
+const extract = require('../extract');
 
 const USER_AGENT = 'signal-research-console/1.0 (contact: you@example.com)';
 const MIN_REQUEST_GAP_MS = 1500;
@@ -149,9 +150,12 @@ async function fetchPosting(url) {
   // reading the text, or it pollutes the start/end of every single posting's body.
   const bodyEl = $('section#postingbody, #postingbody').first().clone();
   bodyEl.find('.print-information, .print-qrcode-container').remove();
-  const body = bodyEl.text().replace(/QR Code Link to This Post/gi, '').replace(/\s+/g, ' ').trim();
+  // keep paragraphs / line breaks / bullet lists instead of flattening everything to one line
+  const body = extract.elementToText($, bodyEl).replace(/QR Code Link to This Post/gi, '').trim();
+  const links = extract.collectLinks($, bodyEl, url, false);
+  const emails = extract.mailtoEmails($, bodyEl);
 
-  return { title, price, location, postedIso, attrs, body, url };
+  return { title, price, location, postedIso, attrs, body, links, emails, url };
 }
 
 function isCraigslistUrl(url) {

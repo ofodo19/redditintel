@@ -38,3 +38,17 @@ works better with Firecrawl / Scrape.do / ScraperAPI keys.
 - The platforms tab does not search on page load (saves Serper quota) — tap Search.
 - Usage counters are written to `data/usage.json` (gitignored; resets if the host's disk is ephemeral).
 - X / Facebook / LinkedIn are discovery-only: Google-indexed public snippets plus launcher links.
+
+## Full-post reader (all platforms)
+
+Clicking a result title on the platforms tab now fetches the **entire** post and shows it as a formatted
+reader card: title / author / date header, real paragraphs, headings, bullet lists and quotes, engagement
+chips, then **Extracted links** and **Extracted emails** panels with a Copy button per item plus Copy all.
+The Reddit tab got the same emails panel and per-link copy buttons.
+
+- `platforms/extract.js` — HTML/markdown → structured text + links + emails (no more 3000-char cut-off).
+- Facebook: tries the normal URL, then `m.` and `mbasic.` variants; reads the post text embedded in the page
+  (Open Graph, JSON-LD, Facebook's inline `"message":{"text":…}`); skips login-wall pages and tries the next provider.
+- X: tries a `fxtwitter.com` mirror first (free, no credits), then the normal provider chain.
+- If a site still refuses (private group / login-only post), the card shows the search excerpt with a clear notice
+  instead of an error, and "View source" opens the real post.

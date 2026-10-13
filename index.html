@@ -116,6 +116,29 @@
   .quota-row__bar[data-level="warn"] i { background: #b8860b; }
   .quota-row__bar[data-level="crit"] i { background: var(--accent); }
   .quota-row__num { width: 4.5rem; text-align: right; flex-shrink: 0; }
+
+  /* ---- reader view (full post) + extracted links/emails panels ---- */
+  .reader { margin-top: 0.8rem; padding: 0.9rem 1rem 0.4rem; background: var(--paper); border: 1px solid var(--rule-light); border-left: 3px solid var(--accent-green); }
+  .reader__head { border-bottom: 1px dashed var(--rule); padding-bottom: 0.55rem; margin-bottom: 0.8rem; }
+  .reader__title { font-family: var(--font-display); font-size: 1.08rem; line-height: 1.35; font-weight: bold; margin: 0 0 0.3rem; }
+  .reader__byline { font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); line-height: 1.5; }
+  .reader__note { font-family: var(--font-mono); font-size: 0.68rem; line-height: 1.5; color: var(--accent); border: 1px dashed var(--accent); padding: 0.45rem 0.6rem; margin-bottom: 0.8rem; }
+  .reader__body { font-size: 0.93rem; line-height: 1.7; word-break: break-word; overflow-wrap: anywhere; }
+  .reader__body p { margin: 0 0 0.9rem; }
+  .reader__body h3 { font-family: var(--font-display); font-size: 1rem; margin: 1.1rem 0 0.4rem; }
+  .reader__body ul { margin: 0 0 0.9rem; padding-left: 1.25rem; }
+  .reader__body li { margin-bottom: 0.3rem; }
+  .reader__body blockquote { margin: 0 0 0.9rem; padding: 0.1rem 0 0.1rem 0.8rem; border-left: 3px solid var(--rule); color: var(--muted); }
+  .reader__chips { display: flex; flex-wrap: wrap; gap: 0.35rem; margin: 0.2rem 0 0.8rem; }
+  .reader__chips span { font-family: var(--font-mono); font-size: 0.64rem; border: 1px solid var(--rule); padding: 0.1rem 0.45rem; color: var(--muted); }
+  .extract-head { display: flex; align-items: center; justify-content: space-between; gap: 0.6rem; margin-bottom: 0.4rem; }
+  .extract-head .thread-links__title { margin: 0; }
+  .extract-list { list-style: none; margin: 0; padding: 0; }
+  .extract-list li { display: flex; align-items: baseline; gap: 0.5rem; flex-wrap: wrap; padding: 0.3rem 0; border-bottom: 1px dotted var(--rule-light); font-size: 0.8rem; word-break: break-all; }
+  .extract-list li:last-child { border-bottom: none; }
+  .extract-list li > a { flex: 1 1 12rem; min-width: 0; }
+  .extract-list .extract-url { flex-basis: 100%; order: 3; font-family: var(--font-mono); font-size: 0.62rem; color: var(--muted); }
+  .extract-list .mini-btn { flex-shrink: 0; }
 </style>
 </head>
 <body>
@@ -424,6 +447,18 @@
     return urls;
   }
 
+  var EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
+  function extractEmails(text) {
+    var t = String(text || "").replace(/\s*[\[(]\s*at\s*[\])]\s*/gi, "@").replace(/\s*[\[(]\s*dot\s*[\])]\s*/gi, ".");
+    var seen = {}, out = [];
+    (t.match(EMAIL_RE) || []).forEach(function (e) {
+      e = e.replace(/[.,;:!?]+$/, ""); var l = e.toLowerCase();
+      if (seen[l] || /\.(png|jpe?g|gif|webp|svg|css|js)$/i.test(l)) return;
+      seen[l] = true; out.push(e);
+    });
+    return out;
+  }
+
   function linkifyInto(container, text) {
     text = text || "";
     var lastIndex = 0; var match; var foundAny = false;
@@ -468,6 +503,33 @@
       document.body.removeChild(ta);
       resolve();
     });
+  }
+
+
+  function buildExtractPanel(title, items, asMail) {
+    var wrap = document.createElement("div"); wrap.className = "thread-links";
+    var head = document.createElement("div"); head.className = "extract-head";
+    var t = document.createElement("p"); t.className = "thread-links__title";
+    t.textContent = title + " (" + items.length + ")";
+    head.appendChild(t);
+    var all = items.map(function (it) { return typeof it === "string" ? it : it.url; });
+    head.appendChild(makeCopyButton("Copy all", function () { return all.join("\n"); }));
+    wrap.appendChild(head);
+    var ul = document.createElement("ul"); ul.className = "extract-list";
+    items.forEach(function (it) {
+      var val = typeof it === "string" ? it : it.url;
+      var label = typeof it === "string" ? "" : (it.label || "");
+      var li = document.createElement("li");
+      var a = document.createElement("a");
+      a.href = asMail ? "mailto:" + val : val; a.target = "_blank"; a.rel = "noopener";
+      a.textContent = asMail ? val : (label || val);
+      li.appendChild(a);
+      li.appendChild(makeCopyButton("Copy", function () { return val; }));
+      if (!asMail && label) { var sm = document.createElement("span"); sm.className = "extract-url"; sm.textContent = val; li.appendChild(sm); }
+      ul.appendChild(li);
+    });
+    wrap.appendChild(ul);
+    return wrap;
   }
 
   function makeCopyButton(label, getText) {
@@ -596,20 +658,19 @@
                 });
                 footer.appendChild(copyBodyBtn);
               }
+              // links + emails from the post body AND every comment
+              var seenU = {}; allUrls = allUrls.filter(function (u) { if (seenU[u]) return false; seenU[u] = true; return true; });
+              var allBodies = fullTextParts.join("\n");
+              (post.comments || []).forEach(function walk(c) { allBodies += "\n" + c.body; (c.replies || []).forEach(walk); });
+              var allEmails = extractEmails(allBodies);
               if (allUrls.length && !copyLinksBtn) {
                 copyLinksBtn = makeCopyButton("Copy all links (" + allUrls.length + ")", function () { return allUrls.join("\n"); });
                 footer.appendChild(copyLinksBtn);
-                var linksBox = document.createElement("div"); linksBox.className = "thread-links";
-                var lt = document.createElement("p"); lt.className = "thread-links__title";
-                lt.textContent = "Extracted links (" + allUrls.length + ")";
-                var ul = document.createElement("ul");
-                allUrls.forEach(function (u) {
-                  var li = document.createElement("li");
-                  var a = document.createElement("a"); a.href = u; a.target = "_blank"; a.rel = "noopener"; a.textContent = u;
-                  li.appendChild(a); ul.appendChild(li);
-                });
-                linksBox.appendChild(lt); linksBox.appendChild(ul);
-                threadBox.appendChild(linksBox);
+                threadBox.appendChild(buildExtractPanel("Extracted links", allUrls, false));
+              }
+              if (allEmails.length) {
+                footer.appendChild(makeCopyButton("Copy all emails (" + allEmails.length + ")", function () { return allEmails.join("\n"); }));
+                threadBox.appendChild(buildExtractPanel("Extracted emails", allEmails, true));
               }
             })
             .catch(function (err) { threadBox.innerHTML = '<p class="entry__body">Could not load thread: ' + err.message + "</p>"; });
@@ -837,6 +898,33 @@
     });
   }
 
+
+  function buildExtractPanel(title, items, asMail) {
+    var wrap = document.createElement("div"); wrap.className = "thread-links";
+    var head = document.createElement("div"); head.className = "extract-head";
+    var t = document.createElement("p"); t.className = "thread-links__title";
+    t.textContent = title + " (" + items.length + ")";
+    head.appendChild(t);
+    var all = items.map(function (it) { return typeof it === "string" ? it : it.url; });
+    head.appendChild(makeCopyButton("Copy all", function () { return all.join("\n"); }));
+    wrap.appendChild(head);
+    var ul = document.createElement("ul"); ul.className = "extract-list";
+    items.forEach(function (it) {
+      var val = typeof it === "string" ? it : it.url;
+      var label = typeof it === "string" ? "" : (it.label || "");
+      var li = document.createElement("li");
+      var a = document.createElement("a");
+      a.href = asMail ? "mailto:" + val : val; a.target = "_blank"; a.rel = "noopener";
+      a.textContent = asMail ? val : (label || val);
+      li.appendChild(a);
+      li.appendChild(makeCopyButton("Copy", function () { return val; }));
+      if (!asMail && label) { var sm = document.createElement("span"); sm.className = "extract-url"; sm.textContent = val; li.appendChild(sm); }
+      ul.appendChild(li);
+    });
+    wrap.appendChild(ul);
+    return wrap;
+  }
+
   function makeCopyButton(label, getText) {
     var btn = document.createElement("button");
     btn.className = "mini-btn"; btn.type = "button"; btn.textContent = label;
@@ -855,7 +943,7 @@
   }
 
   var URL_RE = /(https?:\/\/[^\s<>"']+)/g;
-  var EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+  var EMAIL_RE = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,}/g;
 
   function extractUrls(text, exclude) {
     var seen = {}, out = [];
@@ -878,35 +966,75 @@
     return out;
   }
 
+  var INLINE_RE = /(https?:\/\/[^\s<>"']+)|(\bwww\.[^\s<>"']+\.[a-z]{2,}[^\s<>"']*)|([a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*\.[a-zA-Z]{2,})/g;
+
+  function copyChip(value) {
+    var icon = document.createElement("span");
+    icon.className = "inline-link-copy"; icon.textContent = "⧉"; icon.title = "Copy";
+    icon.addEventListener("click", function (e) {
+      e.preventDefault();
+      copyText(value).then(function () {
+        icon.setAttribute("data-done", "true");
+        setTimeout(function () { icon.removeAttribute("data-done"); }, 1200);
+      });
+    });
+    return icon;
+  }
+
+  // Writes text into `container`, turning URLs and email addresses into links with a copy chip.
   function linkifyInto(container, text) {
     text = text || "";
-    var last = 0, m, any = false;
-    URL_RE.lastIndex = 0;
-    while ((m = URL_RE.exec(text))) {
-      any = true;
-      var before = text.slice(last, m.index);
-      if (before) container.appendChild(document.createTextNode(before));
-      var url = m[0].replace(/[.,;:)]+$/, "");
+    var last = 0, m;
+    INLINE_RE.lastIndex = 0;
+    while ((m = INLINE_RE.exec(text))) {
+      var raw = m[0].replace(/[.,;:!?)\]]+$/, "");
+      if (m.index > last) container.appendChild(document.createTextNode(text.slice(last, m.index)));
       var a = document.createElement("a");
-      a.href = url; a.target = "_blank"; a.rel = "noopener"; a.textContent = url;
+      a.target = "_blank"; a.rel = "noopener"; a.textContent = raw;
+      a.href = m[3] ? "mailto:" + raw : (m[2] ? "https://" + raw : raw);
       container.appendChild(a);
-      var icon = document.createElement("span");
-      icon.className = "inline-link-copy"; icon.textContent = "⧉"; icon.title = "Copy this link";
-      icon.addEventListener("click", (function (u, el) {
-        return function (e) {
-          e.preventDefault();
-          copyText(u).then(function () {
-            el.setAttribute("data-done", "true");
-            setTimeout(function () { el.removeAttribute("data-done"); }, 1200);
-          });
-        };
-      })(url, icon));
-      container.appendChild(icon);
-      last = m.index + m[0].length;
+      container.appendChild(copyChip(raw));
+      last = m.index + raw.length;
+      INLINE_RE.lastIndex = last;
     }
-    var rest = text.slice(last);
-    if (rest) container.appendChild(document.createTextNode(rest));
-    if (!any) container.textContent = text;
+    if (last < text.length) container.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  // Renders the server's light-markdown (paragraphs, "## " headings, "• " bullets, "> " quotes)
+  // as real headings / paragraphs / lists so a post reads like a post, not a wall of text.
+  function renderRichText(container, text) {
+    String(text || "").split(/\n{2,}/).forEach(function (block) {
+      block = block.replace(/^\n+|\n+$/g, "");
+      if (!block.trim()) return;
+      var lines = block.split("\n");
+      var el;
+      if (/^##\s/.test(block)) {
+        el = document.createElement("h3");
+        linkifyInto(el, block.replace(/^##\s+/, ""));
+      } else if (lines.every(function (l) { return /^•\s/.test(l); })) {
+        el = document.createElement("ul");
+        lines.forEach(function (l) { var li = document.createElement("li"); linkifyInto(li, l.replace(/^•\s+/, "")); el.appendChild(li); });
+      } else if (lines.every(function (l) { return /^>\s?/.test(l); })) {
+        el = document.createElement("blockquote");
+        var qp = document.createElement("p"); qp.style.margin = "0";
+        lines.forEach(function (l, i) { if (i) qp.appendChild(document.createElement("br")); linkifyInto(qp, l.replace(/^>\s?/, "")); });
+        el.appendChild(qp);
+      } else {
+        el = document.createElement("p");
+        // a paragraph followed directly by bullets: split so the bullets become a real list
+        var firstBullet = lines.findIndex(function (l) { return /^•\s/.test(l); });
+        if (firstBullet > 0) {
+          lines.slice(0, firstBullet).forEach(function (l, i) { if (i) el.appendChild(document.createElement("br")); linkifyInto(el, l); });
+          container.appendChild(el);
+          var ul2 = document.createElement("ul");
+          lines.slice(firstBullet).forEach(function (l) { var li = document.createElement("li"); linkifyInto(li, l.replace(/^•\s+/, "")); ul2.appendChild(li); });
+          container.appendChild(ul2);
+          return;
+        }
+        lines.forEach(function (l, i) { if (i) el.appendChild(document.createElement("br")); linkifyInto(el, l); });
+      }
+      container.appendChild(el);
+    });
   }
 
   // ---- filter buttons (platforms / countries) -----------------------------
@@ -1036,72 +1164,99 @@
       esc(lines.join("\n")) + "</pre></details>";
   }
 
+  function fmtDate(d) {
+    if (!d) return "";
+    var t = Date.parse(d);
+    if (isNaN(t)) return d;
+    return new Date(t).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+  }
+
+  // Full post "reader" view: header, formatted body, stats chips, then the extracted
+  // links / emails panels (each item has its own Copy button, plus Copy all).
   function buildExpanded(box, footer, r, data) {
     box.innerHTML = "";
     var text = data.text || "";
-    var body = document.createElement("p");
-    body.className = "entry__body";
-    if (text) linkifyInto(body, text); else body.textContent = "(no extractable text)";
-    box.appendChild(body);
+
+    var reader = document.createElement("div");
+    reader.className = "reader";
+
+    var head = document.createElement("div"); head.className = "reader__head";
+    var title = data.title || r.title || "";
+    if (title) {
+      var h = document.createElement("h3"); h.className = "reader__title"; h.textContent = title;
+      head.appendChild(h);
+    }
+    var by = [];
+    if (data.author) by.push("by " + data.author);
+    if (data.date) by.push(fmtDate(data.date));
+    if (data.siteName) by.push(data.siteName);
+    else if (r.source) by.push(r.source);
+    if (data.provider && data.provider !== "search-excerpt") by.push("via " + data.provider);
+    if (by.length) {
+      var bl = document.createElement("div"); bl.className = "reader__byline"; bl.textContent = by.join(" · ");
+      head.appendChild(bl);
+    }
+    reader.appendChild(head);
+
+    if (data.note) {
+      var note = document.createElement("div"); note.className = "reader__note"; note.textContent = data.note;
+      reader.appendChild(note);
+    }
 
     var stats = data.stats || {};
-    var statParts = ["points", "comments", "shares", "reactions", "price", "location"]
+    var chips = ["price", "location", "reactions", "comments", "shares", "points"]
       .filter(function (k) { return stats[k] !== undefined && stats[k] !== null && stats[k] !== ""; })
-      .map(function (k) { return k + " " + stats[k]; });
-    if (statParts.length) {
-      var statsEl = document.createElement("div");
-      statsEl.className = "entry__footer";
-      statsEl.textContent = statParts.join(" · ");
-      box.appendChild(statsEl);
+      .map(function (k) { return k + " " + stats[k]; })
+      .concat(data.attrs || []);
+    if (chips.length) {
+      var cw = document.createElement("div"); cw.className = "reader__chips";
+      chips.forEach(function (c) { var sp = document.createElement("span"); sp.textContent = c; cw.appendChild(sp); });
+      reader.appendChild(cw);
     }
+
+    var body = document.createElement("div"); body.className = "reader__body";
+    if (text) renderRichText(body, text);
+    else body.textContent = "(no extractable text)";
+    reader.appendChild(body);
+    box.appendChild(reader);
 
     if (data.commentsText) {
-      var c = document.createElement("div");
-      c.className = "comment";
-      var cm = document.createElement("div");
-      cm.className = "comment__meta";
+      var c = document.createElement("div"); c.className = "comment";
+      var cm = document.createElement("div"); cm.className = "comment__meta";
       cm.textContent = (data.commentsCount || "") + " comment" + (data.commentsCount === 1 ? "" : "s");
-      var cb = document.createElement("p");
-      cb.className = "comment__body";
+      var cb = document.createElement("p"); cb.className = "comment__body";
       linkifyInto(cb, data.commentsText);
-      c.appendChild(cm); c.appendChild(cb);
-      box.appendChild(c);
-    } else if (data.commentsCount) {
-      var note = document.createElement("div");
-      note.className = "entry__footer";
-      note.textContent = data.commentsCount + " comment" + (data.commentsCount === 1 ? "" : "s") + " (open source to view)";
-      box.appendChild(note);
+      c.appendChild(cm); c.appendChild(cb); box.appendChild(c);
     }
 
-    var allText = [r.title, r.snippet || "", text, data.commentsText || ""].join("\n\n");
-    var links = extractUrls(text + " " + (data.commentsText || ""), r.url);
-    links.unshift(r.url);
-    var emails = extractEmails(r.title + " " + (r.snippet || "") + " " + text);
-
-    footer.appendChild(makeCopyButton("Copy full text", function () { return allText.trim(); }));
-
-    function listBox(title, items, asMail) {
-      var wrap = document.createElement("div"); wrap.className = "thread-links";
-      var t = document.createElement("p"); t.className = "thread-links__title";
-      t.textContent = title + " (" + items.length + ")";
-      var ul = document.createElement("ul");
-      items.forEach(function (u) {
-        var li = document.createElement("li");
-        var a = document.createElement("a");
-        a.href = asMail ? "mailto:" + u : u; a.target = "_blank"; a.rel = "noopener"; a.textContent = u;
-        li.appendChild(a); ul.appendChild(li);
-      });
-      wrap.appendChild(t); wrap.appendChild(ul);
-      box.appendChild(wrap);
+    // ---- links + emails: server-extracted (anchors, mailto:) merged with anything in the text
+    var seenL = {}, links = [];
+    function addLink(u, label) {
+      if (!u || u === r.url || seenL[u]) return;
+      seenL[u] = true; links.push({ url: u, label: label || "" });
     }
+    (data.links || []).forEach(function (l) { addLink(l.url, l.label); });
+    extractUrls(text + " " + (data.commentsText || ""), r.url).forEach(function (u) { addLink(u, ""); });
 
-    if (links.length > 1) {
-      footer.appendChild(makeCopyButton("Copy all links (" + links.length + ")", function () { return links.join("\n"); }));
-      listBox("Extracted links", links, false);
+    var emails = extractEmails(text + " " + (data.commentsText || ""));
+    var seenE = {}; emails.forEach(function (e) { seenE[e.toLowerCase()] = true; });
+    (data.emails || []).forEach(function (e) { if (!seenE[e.toLowerCase()]) { seenE[e.toLowerCase()] = true; emails.push(e); } });
+
+    var allText = [title || r.title, text, data.commentsText || ""].join("\n\n").trim();
+    footer.appendChild(makeCopyButton("Copy full text", function () { return allText; }));
+
+    if (links.length) {
+      footer.appendChild(makeCopyButton("Copy all links (" + links.length + ")", function () { return links.map(function (l) { return l.url; }).join("\n"); }));
+      box.appendChild(buildExtractPanel("Extracted links", links, false));
     }
     if (emails.length) {
       footer.appendChild(makeCopyButton("Copy all emails (" + emails.length + ")", function () { return emails.join("\n"); }));
-      listBox("Extracted emails", emails, true);
+      box.appendChild(buildExtractPanel("Extracted emails", emails, true));
+    }
+    if (!links.length && !emails.length) {
+      var none = document.createElement("div"); none.className = "entry__footer";
+      none.textContent = "No links or email addresses found in this post.";
+      box.appendChild(none);
     }
   }
 
@@ -1176,10 +1331,10 @@
         if (expanded) { threadBox.innerHTML = ""; expanded = false; return; }
         expanded = true;
         if (loaded) { threadBox.innerHTML = ""; threadBox.appendChild(loaded); return; }
-        threadBox.innerHTML = '<p class="entry__body">Loading…</p>';
+        threadBox.innerHTML = '<p class="entry__body">Loading full post… (Facebook / X can take 10–30s)</p>';
         pfFetch("/api/platforms/expand", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url: r.url, country: r.country })
+          body: JSON.stringify({ url: r.url, country: r.country, title: r.title, snippet: r.snippet })
         }).then(function (data) {
           if (data.error) throw new Error(data.error);
           var holder = document.createElement("div");

@@ -11,6 +11,7 @@ const craigslistScrape = require('./providers/craigslist-scrape');
 const serper = require('./providers/serper-multi');
 const fetchChain = require('./providers/fetchChain');
 const quota = require('./quota');
+const extract = require('./extract');
 
 // ---- helpers ----
 
@@ -291,99 +292,117 @@ router.get('/search', async (req, res) => {
 //   commentsCount — number of comments, so the UI can show "Show 12 comments" even if
 //                   commentsText itself is unavailable (e.g. generic scraped pages)
 
-// Formats a craigslist-scrape.js fetchPosting() result into readable text, same purpose as
-// the old Reddit formatter. Craigslist postings have no comments, so there's nothing to hide.
-function formatCraigslistPosting(p) {
-  return p.body || '(no posting text found)';
+// Merge links/emails found by the structured extractor with any that appear as plain text in
+// the post body, de-duplicated, so the UI's "Extracted links / emails" panels are complete.
+function mergeLinks(structured, text, exclude) {
+  const seen = new Set(); const out = [];
+  const add = (url, label) => {
+    if (!url || url === exclude || seen.has(url)) return;
+    seen.add(url); out.push({ url, label: label || '' });
+  };
+  (structured || []).forEach(l => add(l.url, l.label));
+  extract.findUrls(text).forEach(u => add(u, ''));
+  return out;
 }
 
-// Generic cleaner for pages fetched via the generic fetchChain (Facebook, X/Twitter, LinkedIn,
-// general web, university, etc.) — platforms we have no structured scraper for. Raw scraped
-// text from these tends to interleave the actual post/article with page chrome (nav, "Log In",
-// author header) and engagement noise (reaction counts, "Like Comment Share", the comment
-// thread itself). This is a best-effort heuristic, not a guarantee, but it makes the common
-// case (a single social post) far more readable: real content only, engagement numbers pulled
-// out as separate "stats" instead of being left inline, and the comment thread dropped rather
-// than shown as an undifferentiated wall of text.
-function cleanScrapedText(raw) {
-  if (!raw) return { text: '', stats: {} };
-  let text = raw.replace(/&nbsp;/g, ' ').replace(/\s+/g, ' ').trim();
-
-  // Pull out engagement numbers before we start cutting, so we can still show them as chips.
-  const stats = {};
-  let m;
-  if ((m = text.match(/All reactions:\s*(\d+)/i))) stats.reactions = m[1];
-  else if ((m = text.match(/(\d+)\s*(?:Likes?|Reactions?)\b/i))) stats.reactions = m[1];
-  if ((m = text.match(/(\d+)\s*Comments?\b/i))) stats.comments = m[1];
-  if ((m = text.match(/(\d+)\s*(?:Shares?|Reposts?|Retweets?)\b/i))) stats.shares = m[1];
-
-  // Cut everything from the first engagement/comment marker onward — that's where the real
-  // content ends and the noise (reactions, "Like Comment Share", the comment thread) begins.
-  // Require the marker to be reasonably far into the text so we don't nuke a genuinely short post.
-  const cutRe = /All reactions:|Like\s+Comment\s+Share|Like\s+Comment\b|\bMost relevant\b|\bTop comments?\b|\d+\s+Repl(?:y|ies)\b/i;
-  const cutMatch = text.match(cutRe);
-  if (cutMatch && cutMatch.index > 30) {
-    text = text.slice(0, cutMatch.index);
-  }
-
-  // Drop the header chrome that precedes the actual post text: page/author name, "Log In",
-  // "'s Post", "Verified account", a relative timestamp, then a "Shared with Public"-style
-  // visibility marker right before the real content starts.
-  const headerRe = /^.*?Shared with Public\s*/i;
-  if (headerRe.test(text)) {
-    text = text.replace(headerRe, '');
-  } else {
-    text = text
-      .replace(/^.*?\bFacebook\s+Log In\b/i, '')
-      .replace(/^.*?'s Post\b/i, '')
-      .replace(/\bVerified account\b/gi, '')
-      .replace(/^.*?·\s*\d+\s*(?:h|hr|hrs|d|day|days|w|wk|m|min)\b\s*·\s*/i, '');
-  }
-
-  text = text
-    .replace(/\bSee more\b/gi, ' ')
-    .replace(/\bSee translation\b/gi, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  return { text, stats };
+function mergeEmails(structured, text) {
+  const seen = new Set(); const out = [];
+  [...(structured || []), ...extract.findEmails(text)].forEach(e => {
+    const k = String(e).toLowerCase();
+    if (!seen.has(k)) { seen.add(k); out.push(e); }
+  });
+  return out;
 }
 
+// Engagement numbers, pulled out so they show as small chips instead of sitting inside the text.
+function pullStats(text) {
+  const stats = {}; let m;
+  if ((m = text.match(/All reactions:\s*([\d.,KkMm]+)/i))) stats.reactions = m[1];
+  else if ((m = text.match(/\b([\d.,]+[KkMm]?)\s*(?:Likes?|Reactions?)\b/i))) stats.reactions = m[1];
+  if ((m = text.match(/\b([\d.,]+[KkMm]?)\s*Comments?\b/i))) stats.comments = m[1];
+  if ((m = text.match(/\b([\d.,]+[KkMm]?)\s*(?:Shares?|Reposts?|Retweets?)\b/i))) stats.shares = m[1];
+  return stats;
+}
+
+// On-demand full content fetch — only called when the user clicks a result title.
+// Every platform returns the same shape so the UI can show one consistent "reader" layout:
+//   title / author / date / siteName   header line (best effort)
+//   text            the FULL post body as light-markdown (paragraphs, "## " headings, "• " bullets, "> " quotes)
+//   links           [{url,label}]  every link found in the post
+//   emails          [string]       every email address found in the post
+//   stats           engagement / price / location chips
+//   partial + note  set when the site blocked a full fetch and we fell back to the search excerpt
 router.post('/expand', async (req, res) => {
-  const { url, country } = req.body || {};
+  const { url, country, title: hintTitle, snippet: hintSnippet } = req.body || {};
   if (!url) return res.status(400).json({ error: 'url required' });
+
+  const respondFromSnippet = (why) => {
+    const text = [hintSnippet || ''].join('').trim();
+    if (!text) return false;
+    res.json({
+      provider: 'search-excerpt', partial: true,
+      note: `${why} Showing the excerpt from the search result instead — use "View source" to read the full post on the site.`,
+      title: hintTitle || '', author: '', date: '', siteName: '',
+      text, stats: {}, links: mergeLinks([], text, url), emails: mergeEmails([], text),
+      commentsText: null, commentsCount: 0, sourceUrl: url,
+    });
+    return true;
+  };
+
   try {
-    // Same idea for Craigslist: scoped extraction of just the posting's own fields, instead of
-    // the generic chain stripping the whole page (nav, "also see" related postings, footer).
+    // Craigslist: scoped extraction of just the posting's own fields (no nav / "also see" / footer).
     if (craigslistScrape.isCraigslistUrl(url)) {
       try {
         const posting = await craigslistScrape.fetchPosting(url);
+        const text = posting.body || '(no posting text found)';
         return res.json({
           provider: 'craigslist-scrape',
-          text: formatCraigslistPosting(posting),
+          title: posting.title, author: '', date: posting.postedIso || '', siteName: 'Craigslist',
+          text,
+          attrs: posting.attrs || [],
           stats: { price: posting.price, location: posting.location },
-          commentsText: null,
-          commentsCount: 0,
-          title: posting.title,
-          fromCache: false,
-          sourceUrl: url,
-          countryCode: null,
+          links: mergeLinks(posting.links, text, url),
+          emails: mergeEmails(posting.emails, text),
+          commentsText: null, commentsCount: 0,
+          fromCache: false, sourceUrl: url, countryCode: null,
         });
       } catch (clErr) {
         console.error('Craigslist direct posting fetch failed, falling back to generic fetch chain:', clErr.message);
-        // fall through to the generic chain below
       }
     }
+
     const page = await fetchChain.fetchPage(url, country);
-    const cleaned = cleanScrapedText(page.text);
+    const stats = pullStats(page.text);
+
+    // Still a wall / nothing useful after every provider and URL variant → graceful fallback.
+    if (page.walled || page.text.length < 40) {
+      if (respondFromSnippet('The site (login wall / bot protection) would not return the full post.')) return;
+    }
+
+    // Prefer the search excerpt over the page text when the excerpt is clearly the fuller of the two
+    // (happens with partial walls that keep only a few words of the post).
+    let text = page.text;
+    let note = null;
+    if (hintSnippet && hintSnippet.replace(/\.\.\.$|…$/, '').length > text.length * 1.5 && page.walled) {
+      text = hintSnippet; note = 'Only a partial page could be fetched; showing the search excerpt.';
+    }
+
     res.json({
-      ...page,
-      text: cleaned.text || page.text, // never leave the user with a blank panel if cleaning over-trims
-      stats: cleaned.stats,
-      commentsText: null, // no structured scraper for these platforms, so nothing clean to show
-      commentsCount: cleaned.stats.comments ? Number(cleaned.stats.comments) : 0,
+      provider: page.provider,
+      title: page.title || hintTitle || '',
+      author: page.author, date: page.date, siteName: page.siteName,
+      text,
+      stats,
+      links: mergeLinks(page.links, text, url),
+      emails: mergeEmails(page.emails, text),
+      partial: !!note, note,
+      commentsText: null,
+      commentsCount: stats.comments ? parseInt(String(stats.comments).replace(/[^\d]/g, ''), 10) || 0 : 0,
+      fromCache: !!page.fromCache, sourceUrl: url, countryCode: page.countryCode,
+      fetchedFrom: page.fetchedUrl !== url ? page.fetchedUrl : undefined,
     });
   } catch (e) {
+    if (respondFromSnippet('Could not fetch the page (' + e.message.slice(0, 160) + ').')) return;
     res.status(502).json({ error: e.message });
   }
 });
