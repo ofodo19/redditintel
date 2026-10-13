@@ -52,3 +52,10 @@ The Reddit tab got the same emails panel and per-link copy buttons.
 - X: tries a `fxtwitter.com` mirror first (free, no credits), then the normal provider chain.
 - If a site still refuses (private group / login-only post), the card shows the search excerpt with a clear notice
   instead of an error, and "View source" opens the real post.
+
+## Resume where you left off
+
+Reloading restores the active tab, every field, the last results of **both** tabs, which posts/threads were
+expanded (their content is cached on-device, so reopening makes no new request) and the scroll position.
+A new search clears that cache. Stored under `sl:*` keys in localStorage (oldest cached posts are dropped if
+storage fills up). Provider names are never shown in results; fetch errors are logged server-side only.

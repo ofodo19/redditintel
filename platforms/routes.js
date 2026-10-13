@@ -340,7 +340,7 @@ router.post('/expand', async (req, res) => {
     const text = [hintSnippet || ''].join('').trim();
     if (!text) return false;
     res.json({
-      provider: 'search-excerpt', partial: true,
+      partial: true,
       note: `${why} Showing the excerpt from the search result instead — use "View source" to read the full post on the site.`,
       title: hintTitle || '', author: '', date: '', siteName: '',
       text, stats: {}, links: mergeLinks([], text, url), emails: mergeEmails([], text),
@@ -356,7 +356,6 @@ router.post('/expand', async (req, res) => {
         const posting = await craigslistScrape.fetchPosting(url);
         const text = posting.body || '(no posting text found)';
         return res.json({
-          provider: 'craigslist-scrape',
           title: posting.title, author: '', date: posting.postedIso || '', siteName: 'Craigslist',
           text,
           attrs: posting.attrs || [],
@@ -388,7 +387,6 @@ router.post('/expand', async (req, res) => {
     }
 
     res.json({
-      provider: page.provider,
       title: page.title || hintTitle || '',
       author: page.author, date: page.date, siteName: page.siteName,
       text,
@@ -399,11 +397,11 @@ router.post('/expand', async (req, res) => {
       commentsText: null,
       commentsCount: stats.comments ? parseInt(String(stats.comments).replace(/[^\d]/g, ''), 10) || 0 : 0,
       fromCache: !!page.fromCache, sourceUrl: url, countryCode: page.countryCode,
-      fetchedFrom: page.fetchedUrl !== url ? page.fetchedUrl : undefined,
     });
   } catch (e) {
-    if (respondFromSnippet('Could not fetch the page (' + e.message.slice(0, 160) + ').')) return;
-    res.status(502).json({ error: e.message });
+    console.error('[expand] failed for', url, '-', e.message); // full detail stays in the server log only
+    if (respondFromSnippet('The full post could not be fetched right now.')) return;
+    res.status(502).json({ error: 'Could not fetch this post. Use “View source” to open it on the site.' });
   }
 });
 
