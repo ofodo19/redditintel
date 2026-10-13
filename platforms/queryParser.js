@@ -156,4 +156,74 @@ function toSearchString(parsed) {
   return parts.join(' ');
 }
 
-module.exports = { parseQuery, matchesQuery, toSearchString, evalNode, collectWords };
+
+// ---- Advanced-filter query (what the UI sends) -------------------------------------------------
+// The UI sends the Reddit-style fields as separate lists instead of a syntax string:
+//   query  = plain words ("gift card"); "quoted text" inside it is kept as a phrase
+//   must   = comma list, every term required (AND)
+//   any    = comma list, at least one required (OR)
+//   ignore = comma list, none may appear
+// Multi-word terms are treated as phrases, so "Focus Group" and "Chance to win" work as typed.
+function splitList(str) {
+  return (str || '').split(',').map(s => s.trim().replace(/"/g, '')).filter(Boolean);
+}
+
+function splitBase(str) {
+  const out = [];
+  const re = /"([^"]+)"|(\S+)/g;
+  let m;
+  while ((m = re.exec(str || ''))) {
+    const t = (m[1] || m[2] || '').replace(/"/g, '').trim();
+    if (t) out.push(t);
+  }
+  return out;
+}
+
+const nodeFor = t => {
+  const v = t.toLowerCase();
+  return v.includes(' ') ? { op: 'PHRASE', value: v } : { op: 'WORD', value: v };
+};
+const chain = (nodes, op) => nodes.reduce((acc, n) => (acc ? { op, left: acc, right: n } : n), null);
+const quote = t => (t.includes(' ') ? `"${t}"` : t);
+
+function parseFilters({ query = '', must = '', any = '', ignore = '' } = {}) {
+  const baseTerms = splitBase(query);
+  const mustTerms = splitList(must);
+  const anyTerms = splitList(any);
+  const ignoreTerms = splitList(ignore);
+
+  const baseTree = chain(baseTerms.map(nodeFor), 'AND');
+  const anyTree = chain(anyTerms.map(nodeFor), 'OR');
+  const tree = baseTree && anyTree ? { op: 'AND', left: baseTree, right: anyTree } : (baseTree || anyTree);
+
+  const mustLower = mustTerms.map(t => t.toLowerCase());
+  const ignoreLower = ignoreTerms.map(t => t.toLowerCase());
+  const coreWords = [...new Set(collectWords(tree, []))];
+
+  // Google-style string (Serper): base words, (a OR "b c"), "must", -"ignore"
+  const g = [];
+  baseTerms.forEach(t => g.push(quote(t)));
+  if (anyTerms.length === 1) g.push(quote(anyTerms[0]));
+  else if (anyTerms.length > 1) g.push('(' + anyTerms.map(quote).join(' OR ') + ')');
+  mustTerms.forEach(t => g.push(`"${t}"`));
+  ignoreTerms.forEach(t => g.push(`-${quote(t)}`));
+
+  // Craigslist's own search: | is OR, - excludes, quotes make phrases
+  const c = [];
+  baseTerms.forEach(t => c.push(quote(t)));
+  if (anyTerms.length === 1) c.push(quote(anyTerms[0]));
+  else if (anyTerms.length > 1) c.push('(' + anyTerms.map(quote).join('|') + ')');
+  mustTerms.forEach(t => c.push(`"${t}"`));
+  ignoreTerms.forEach(t => c.push(`-${quote(t)}`));
+
+  return {
+    tree, must: mustLower, ignore: ignoreLower,
+    coreWords, positiveWords: [...new Set([...coreWords, ...mustLower])],
+    exactPhrase: false,
+    searchString: g.join(' ').trim(),
+    craigslistString: c.join(' ').trim(),
+    isEmpty: !baseTerms.length && !mustTerms.length && !anyTerms.length,
+  };
+}
+
+module.exports = { parseQuery, parseFilters, matchesQuery, toSearchString, evalNode, collectWords };

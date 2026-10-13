@@ -5,11 +5,13 @@ Private research search tool, packaged for web2apk / desktop browser.
 - **Reddit Search tab** — unchanged from the original redditintel build (old.reddit.com / Redlib
   scraping, boolean query builder, inline thread expand). Routes: `/api/search`, `/api/post`,
   `/api/subreddit/:name`.
-- **X · FB · LinkedIn · Craigslist · Web · Univ. tab** — carried over from the signal2 project,
-  same behavior: one query bar with *Exact phrase* / *AND-OR logic* modes, platform + country +
-  time-range + sort filters, "direct" vs "discovery" result tags, launcher cards for X / Facebook /
-  LinkedIn, Craigslist via official RSS feeds (falls back to Serper), per-result expand with the
-  cleaned-text fetch chain, detail modal with extracted links/emails, provider quota tracking.
+- **X · FB · LinkedIn · Craigslist · Web · Univ. tab** — same look, fields and entry layout as the
+  Reddit tab (Query, Sort, Time range, Advanced filters: Must / Any / Ignore, Entries). Platform and
+  country pickers use the same toggle buttons. There is no query syntax: the three filter lists are
+  sent to the server as separate parameters (`query`, `must`, `any`, `ignore`) and multi-word terms
+  match as phrases. "direct" vs "discovery" shows in each entry's stamp, launcher links for X /
+  Facebook / LinkedIn, Craigslist via official RSS feeds (falls back to Serper), click a title to
+  expand the cleaned text with extracted links/emails/comments. Provider quota is in the ⚙ panel.
   Routes: `/api/platforms/search`, `/api/platforms/expand`, `/api/platforms/quota`.
 
 All routes except `/api/health` require the `x-api-key` header when `API_KEY` is set (the app sends

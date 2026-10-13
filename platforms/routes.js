@@ -6,7 +6,7 @@ const router = express.Router();
 router.use(express.json({ limit: '100kb' }));
 
 const { PLATFORMS, COUNTRIES } = require('./config');
-const { parseQuery, matchesQuery, toSearchString } = require('./queryParser');
+const { parseFilters, matchesQuery } = require('./queryParser');
 const craigslistScrape = require('./providers/craigslist-scrape');
 const serper = require('./providers/serper-multi');
 const fetchChain = require('./providers/fetchChain');
@@ -51,7 +51,7 @@ function withinTimeRange(minsAgo, rangeId) {
 
 async function getCraigslistResults(parsed, searchString, countryList, timeRange) {
   const cities = [...new Set(countryList.flatMap(cKey => (COUNTRIES[cKey] && COUNTRIES[cKey].craigslistCities) || []))];
-  const query = searchString || parsed.positiveWords.join(' OR ') || 'research study';
+  const query = parsed.craigslistString || searchString || parsed.positiveWords.join(' ') || 'research study';
 
   // Primary: Craigslist's own RSS feeds — real, sanctioned, structurally clean by construction
   // (an RSS <item> can't contain sidebar/nav bleed-in the way a scraped HTML page could).
@@ -235,7 +235,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
 }
 
 router.get('/search', async (req, res) => {
-  const { query = '', platforms = '', countries = '', timeRange = 'all', sort = 'relevance', matchMode = 'phrase' } = req.query;
+  const { query = '', must = '', any = '', ignore = '', platforms = '', countries = '', timeRange = 'all', sort = 'relevance' } = req.query;
   const platformList = platforms ? platforms.split(',').filter(Boolean) : [];
   const countryList = countries ? countries.split(',').filter(Boolean) : [];
 
@@ -243,53 +243,18 @@ router.get('/search', async (req, res) => {
     return res.json({ results: [], errors: [], meta: { note: 'Select at least one platform and one country.' } });
   }
 
-  const wantsExactPhrase = matchMode !== 'logic' && query.trim().includes(' ');
-  const parsed = parseQuery(query, { exactPhrase: wantsExactPhrase });
-  const searchString = toSearchString(parsed) || query.trim();
-
-  const firstPass = await runSearchPass(platformList, parsed, searchString, countryList, timeRange, sort);
-  let results = firstPass.results;
-  let errors = firstPass.errors;
-  let launcherLinks = firstPass.launcherLinks;
-
-  // Automatic fallback — PER PLATFORM, not all-or-nothing. An exact phrase is a narrow ask, and
-  // different platforms genuinely vary in whether they have a post using that literal wording.
-  // The earlier version of this only re-ran everything when the WHOLE combined result set was
-  // empty, which meant a platform like Reddit could silently return zero results forever while
-  // Craigslist/General Web still found plenty — looking exactly like "that platform stopped working"
-  // from the outside, when really it just needed its own, narrower fallback.
-  let fallbackApplied = false;
-  let fallbackPlatforms = [];
-  if (wantsExactPhrase) {
-    const emptyPlatforms = platformList.filter(pid => !firstPass.perPlatformCount[pid]);
-    if (emptyPlatforms.length > 0) {
-      const fallbackParsed = parseQuery(query, { exactPhrase: false });
-      const fallbackSearchString = toSearchString(fallbackParsed) || query.trim();
-      const fallbackPass = await runSearchPass(emptyPlatforms, fallbackParsed, fallbackSearchString, countryList, timeRange, sort);
-      if (fallbackPass.results.length > 0) {
-        results = [...results, ...fallbackPass.results];
-        errors = [...errors, ...fallbackPass.errors];
-        launcherLinks = { ...launcherLinks, ...fallbackPass.launcherLinks };
-        fallbackApplied = true;
-        fallbackPlatforms = emptyPlatforms.filter(pid => fallbackPass.perPlatformCount[pid]).map(pid => (PLATFORMS[pid] && PLATFORMS[pid].name) || pid);
-        // Re-sort the merged set so fallback results interleave properly rather than just
-        // getting appended at the end.
-        sortResults(results, sort, parsed);
-      }
-    }
+  const parsed = parseFilters({ query, must, any, ignore });
+  if (parsed.isEmpty) {
+    return res.status(400).json({ error: 'Enter a query or an Advanced filter first.' });
   }
+
+  const { results, errors, launcherLinks } = await runSearchPass(platformList, parsed, parsed.searchString, countryList, timeRange, sort);
 
   res.json({
     results,
     errors,
     launcherLinks,
-    meta: {
-      searchString, quota: quota.summary(),
-      fallbackApplied,
-      fallbackNote: fallbackApplied
-        ? `No exact "${query.trim()}" matches on ${fallbackPlatforms.join(', ')} — showing broader results for each word from ${fallbackPlatforms.length === 1 ? 'it' : 'those'} instead.`
-        : null,
-    },
+    meta: { searchString: parsed.searchString, quota: quota.summary() },
   });
 });
 
