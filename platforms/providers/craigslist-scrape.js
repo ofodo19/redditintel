@@ -85,7 +85,12 @@ async function searchOneCityCategory(city, category, query, limit) {
   $('item').each((_, el) => {
     if (items.length >= limit) return;
     const $el = $(el);
-    const pubDateStr = $el.find('pubDate').first().text().trim();
+    // Craigslist's RSS is RSS 1.0 (RDF): the date lives in <dc:date>, not <pubDate>. Accept both.
+    const pubDateStr = (
+      $el.find('pubDate').first().text() ||
+      $el.find('dc\\:date').first().text() ||
+      $el.find('date').first().text()
+    ).trim();
     const parsedDate = pubDateStr ? new Date(pubDateStr) : null;
     items.push({
       title: $el.find('title').first().text().trim(),

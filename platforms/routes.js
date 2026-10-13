@@ -6,7 +6,7 @@ const router = express.Router();
 router.use(express.json({ limit: '100kb' }));
 
 const { PLATFORMS, COUNTRIES } = require('./config');
-const { parseFilters, matchesQuery } = require('./queryParser');
+const { parseFilters } = require('./queryParser');
 const craigslistScrape = require('./providers/craigslist-scrape');
 const serper = require('./providers/serper-multi');
 const fetchChain = require('./providers/fetchChain');
@@ -47,9 +47,24 @@ function withinTimeRange(minsAgo, rangeId) {
   return minsAgo <= max;
 }
 
+// For Google-backed results the time range was already applied by the search itself (tbs=...),
+// so a result with no date string is kept rather than discarded. Only a date we can read and
+// that is clearly outside the range gets dropped.
+function withinTimeRangeTrusted(minsAgo, rangeId) {
+  if (minsAgo === null) return true;
+  return withinTimeRange(minsAgo, rangeId);
+}
+
+// Google/Craigslist already matched the query against the full page. Re-checking every word
+// against the short snippet threw away real hits, so only the Ignore list is re-checked here.
+function passesIgnore(parsed, text) {
+  const t = String(text || '').toLowerCase();
+  return !parsed.ignore.some(term => t.includes(term));
+}
+
 // ---- platform result builders ----
 
-async function getCraigslistResults(parsed, searchString, countryList, timeRange) {
+async function getCraigslistResults(parsed, searchString, countryList, timeRange, notes) {
   const cities = [...new Set(countryList.flatMap(cKey => (COUNTRIES[cKey] && COUNTRIES[cKey].craigslistCities) || []))];
   const query = parsed.craigslistString || searchString || parsed.positiveWords.join(' ') || 'research study';
 
@@ -59,7 +74,7 @@ async function getCraigslistResults(parsed, searchString, countryList, timeRange
     try {
       const items = await craigslistScrape.searchCraigslist(cities, query, { limit: 25 });
       const results = items
-        .filter(it => matchesQuery(parsed, `${it.title} ${it.description}`))
+        .filter(it => passesIgnore(parsed, `${it.title} ${it.description}`))
         .map((it, i) => {
           const minsAgo = it.createdUtc ? Math.max(0, Math.floor((Date.now() / 1000 - it.createdUtc) / 60)) : null;
           const cKey = Object.keys(COUNTRIES).find(k => (COUNTRIES[k].craigslistCities || []).includes(it.city)) || null;
@@ -75,7 +90,8 @@ async function getCraigslistResults(parsed, searchString, countryList, timeRange
             discovery: false,
           };
         })
-        .filter(r => withinTimeRange(r.minsAgo, timeRange));
+        .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange));
+      notes.push(`Craigslist: RSS returned ${items.length} listing(s) from ${cities.join(', ')}; ${results.length} kept after the time range and Ignore list`);
       return { results, errors: [] };
     } catch (scrapeErr) {
       console.error('Craigslist RSS search failed, falling back to Serper:', scrapeErr.message);
@@ -84,10 +100,11 @@ async function getCraigslistResults(parsed, searchString, countryList, timeRange
 
   // Fallback: Serper-based discovery (site:craigslist.org) — only reached if the RSS approach
   // above threw, or no country in the current selection has any mapped Craigslist cities.
-  return getSearchBackedResults('craigslist', parsed, searchString, countryList, timeRange);
+  notes.push('Craigslist: RSS search failed, used Google search instead');
+  return getSearchBackedResults('craigslist', parsed, searchString, countryList, timeRange, notes);
 }
 
-async function getSearchBackedResults(platformId, parsed, searchString, countries, timeRange) {
+async function getSearchBackedResults(platformId, parsed, searchString, countries, timeRange, notes) {
   const results = [];
   const errors = [];
   const plat = PLATFORMS[platformId];
@@ -100,11 +117,12 @@ async function getSearchBackedResults(platformId, parsed, searchString, countrie
       else if (platformId === 'university') raw = await serper.universityResearch(searchString, country, timeRange);
       else raw = await serper.platformDiscovery(searchString, plat.searchDomain, country, timeRange);
 
+      const before = results.length;
       raw.forEach((r, i) => {
         const text = `${r.title} ${r.snippet}`;
-        if (!matchesQuery(parsed, text)) return;
+        if (!passesIgnore(parsed, text)) return;
         const minsAgo = parseRelativeDate(r.date);
-        if (!withinTimeRange(minsAgo, timeRange)) return;
+        if (!withinTimeRangeTrusted(minsAgo, timeRange)) return;
         results.push({
           id: `${platformId}_${cKey}_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
           platform: platformId,
@@ -117,6 +135,7 @@ async function getSearchBackedResults(platformId, parsed, searchString, countrie
           real: true,
         });
       });
+      notes.push(`${plat.name} (${country ? country.name : cKey}): search returned ${raw.length} result(s), ${results.length - before} kept`);
     } catch (e) {
       errors.push(`${plat.name} (${country ? country.name : cKey}): ${e.message}`);
     }
@@ -125,13 +144,13 @@ async function getSearchBackedResults(platformId, parsed, searchString, countrie
 }
 
 // One discovery call per platform (not per country) for launcher-only platforms, to conserve budget
-async function getLauncherDiscovery(platformId, parsed, searchString, countries, timeRange) {
+async function getLauncherDiscovery(platformId, parsed, searchString, countries, timeRange, notes) {
   const plat = PLATFORMS[platformId];
   const firstCountry = countries[0] ? COUNTRIES[countries[0]] : null;
   try {
     const raw = await serper.platformDiscovery(searchString, plat.searchDomain, firstCountry, timeRange);
-    return raw
-      .filter(r => matchesQuery(parsed, `${r.title} ${r.snippet}`))
+    const kept = raw
+      .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
       .map((r, i) => {
         const minsAgo = parseRelativeDate(r.date);
         return {
@@ -147,7 +166,9 @@ async function getLauncherDiscovery(platformId, parsed, searchString, countries,
           discovery: true, // this is a Google-side snippet ABOUT the platform, not a direct API result
         };
       })
-      .filter(r => withinTimeRange(r.minsAgo, timeRange));
+      .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange));
+    notes.push(`${plat.name}: Google (site:${plat.searchDomain}) returned ${raw.length} result(s), ${kept.length} kept`);
+    return kept;
   } catch (e) {
     return { error: `${plat.name} discovery: ${e.message}` };
   }
@@ -192,6 +213,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
   let allResults = [];
   const errors = [];
   const launcherLinks = {};
+  const notes = [];
   const perPlatformCount = {}; // platformId -> how many results THIS pass found for it
 
   await Promise.all(platformList.map(async (platformId) => {
@@ -200,7 +222,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
     const before = allResults.length;
 
     if (plat.mode === 'search') {
-      const { results, errors: errs } = await getSearchBackedResults(platformId, parsed, searchString, countryList, timeRange);
+      const { results, errors: errs } = await getSearchBackedResults(platformId, parsed, searchString, countryList, timeRange, notes);
       allResults.push(...results);
       errors.push(...errs);
     }
@@ -208,7 +230,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
     if (plat.mode === 'search+fetch') {
       // craigslist: real RSS-based search first (see craigslist-scrape.js), falls back to
       // Serper discovery only if that fails. Full posting content still only fetched on /expand.
-      const { results, errors: errs } = await getCraigslistResults(parsed, searchString, countryList, timeRange);
+      const { results, errors: errs } = await getCraigslistResults(parsed, searchString, countryList, timeRange, notes);
       allResults.push(...results);
       errors.push(...errs);
       countryList.forEach(cKey => {
@@ -217,7 +239,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
     }
 
     if (plat.mode === 'launcher+search') {
-      const disc = await getLauncherDiscovery(platformId, parsed, searchString, countryList, timeRange);
+      const disc = await getLauncherDiscovery(platformId, parsed, searchString, countryList, timeRange, notes);
       if (Array.isArray(disc)) allResults.push(...disc);
       else if (disc && disc.error) errors.push(disc.error);
       launcherLinks[platformId] = buildLauncherUrl(platformId, searchString, COUNTRIES[countryList[0]]);
@@ -231,7 +253,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
 
   sortResults(allResults, sort, parsed);
 
-  return { results: allResults, errors, launcherLinks, perPlatformCount };
+  return { results: allResults, errors, launcherLinks, perPlatformCount, notes };
 }
 
 router.get('/search', async (req, res) => {
@@ -248,13 +270,13 @@ router.get('/search', async (req, res) => {
     return res.status(400).json({ error: 'Enter a query or an Advanced filter first.' });
   }
 
-  const { results, errors, launcherLinks } = await runSearchPass(platformList, parsed, parsed.searchString, countryList, timeRange, sort);
+  const { results, errors, launcherLinks, notes } = await runSearchPass(platformList, parsed, parsed.searchString, countryList, timeRange, sort);
 
   res.json({
     results,
     errors,
     launcherLinks,
-    meta: { searchString: parsed.searchString, quota: quota.summary() },
+    meta: { searchString: parsed.searchString, notes, quota: quota.summary() },
   });
 });
 

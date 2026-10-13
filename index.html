@@ -395,6 +395,15 @@
       });
   }
 
+  // Redlib sometimes only gives text like "3 hours ago" — shorten it to the same style as timeAgo()
+  function relTimeShort(txt) {
+    if (!txt) return null;
+    var m = String(txt).toLowerCase().match(/(\d+)\s*(second|minute|hour|day|week|month|year)s?\s*ago/);
+    if (!m) return /just now|now/i.test(txt) ? "just now" : null;
+    var short = { second: "just now", minute: "m", hour: "h", day: "d", week: "w", month: "mo", year: "y" }[m[2]];
+    return short === "just now" ? short : m[1] + short + " ago";
+  }
+
   function timeAgo(unixSeconds) {
     if (!unixSeconds) return "";
     var diff = Date.now() / 1000 - unixSeconds;
@@ -518,7 +527,7 @@
 
       var meta = document.createElement("div");
       meta.className = "entry__meta";
-      var postedStr = entry.createdUtc ? timeAgo(entry.createdUtc) : null;
+      var postedStr = entry.createdUtc ? timeAgo(entry.createdUtc) : relTimeShort(entry.relTime);
       meta.textContent = "#" + String(i + 1).padStart(4, "0") + " · r/" + entry.subreddit +
         " · u/" + (entry.author || "[deleted]");
       if (postedStr) {
@@ -1008,15 +1017,23 @@
     els.status.textContent = text;
   }
 
-  function renderErrors(errors) {
-    if (!errors || !errors.length) { els.errors.innerHTML = ""; return; }
-    var seen = {}, names = [];
-    errors.forEach(function (e) {
-      var label = (e.split(/[:(]/)[0] || "A platform").trim().replace(/\s+discovery$/i, "");
-      if (!seen[label]) { seen[label] = true; names.push(label); }
-    });
-    els.errors.innerHTML = '<details class="pf-errors"><summary>Some results from ' + esc(names.join(", ")) +
-      " couldn't be loaded right now</summary><pre>" + esc(errors.join("\n")) + "</pre></details>";
+  function renderErrors(errors, meta) {
+    errors = errors || [];
+    var notes = (meta && meta.notes) || [];
+    if (!errors.length && !notes.length) { els.errors.innerHTML = ""; return; }
+    var summary = "Search details";
+    if (errors.length) {
+      var seen = {}, names = [];
+      errors.forEach(function (e) {
+        var label = (e.split(/[:(]/)[0] || "A platform").trim().replace(/\s+discovery$/i, "");
+        if (!seen[label]) { seen[label] = true; names.push(label); }
+      });
+      summary = "Some results from " + names.join(", ") + " couldn't be loaded right now";
+    }
+    var lines = errors.map(function (e) { return "✕ " + e; }).concat(notes);
+    if (meta && meta.searchString) lines.push("Google query: " + meta.searchString);
+    els.errors.innerHTML = '<details class="pf-errors"><summary>' + esc(summary) + "</summary><pre>" +
+      esc(lines.join("\n")) + "</pre></details>";
   }
 
   function buildExpanded(box, footer, r, data) {
@@ -1241,7 +1258,7 @@
     pfFetch("/api/platforms/search?" + params.toString()).then(function (data) {
       state.launcherLinks = data.launcherLinks || {};
       var results = (data.results || []).slice(0, limit);
-      renderErrors(data.errors);
+      renderErrors(data.errors, data.meta);
       renderEntries(results, limit);
       setStatus(results.length + " " + (results.length === 1 ? "entry" : "entries") + " logged", false);
       refreshQuota();

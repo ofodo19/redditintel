@@ -54,6 +54,13 @@ async function fetchHtml(url) {
   }
 }
 
+// "Oct 13 2026, 07:12:55 UTC" -> unix seconds (null if the title isn't a parseable date)
+function redlibCreatedUtc(title) {
+  if (!title) return null;
+  const ms = Date.parse(/utc|gmt|z$/i.test(title) ? title : title + " UTC");
+  return isNaN(ms) ? null : Math.floor(ms / 1000);
+}
+
 // Mirrors parseSearchResults()'s output shape in scraper.js, so callers
 // (searchReddit's fallback) don't need to care which source produced it.
 function parseRedlibSearchResults($, limit) {
@@ -77,7 +84,7 @@ function parseRedlibSearchResults($, limit) {
       author: (authorLink.text().trim() || "").replace(/^u\//, "") || null,
       score: parseInt((scoreEl.text() || "0").trim(), 10) || 0,
       numComments: parseInt((commentsLink.text() || "0").trim(), 10) || 0,
-      createdUtc: null, // Redlib gives relative time as text, not a machine timestamp — see rel_time below
+      createdUtc: redlibCreatedUtc(createdSpan.attr("title")), // Redlib puts the absolute time in the span's title, e.g. "Oct 13 2026, 07:12:55 UTC"
       relTime: createdSpan.text().trim() || null, // e.g. "3 hours ago" — already exactly the format the app displays
       subreddit: (communityLink.text().trim() || "").replace(/^r\//, ""),
     });
