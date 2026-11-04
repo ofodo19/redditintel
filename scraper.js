@@ -258,6 +258,12 @@ export async function searchReddit(query, opts = {}) {
     throw new Error(`Redlib failed (${firstErr.message}); old.reddit.com also failed (${secondErr.message})`);
   }
   if (secondErr) throw secondErr;
+  // Redlib errored AND old.reddit.com came back empty (its logged-out shell
+  // returns 200 with nothing). Surface Redlib's reason instead of a silent
+  // "0 results" that looks like a bad query.
+  if (firstErr) {
+    throw new Error(`Reddit source unavailable — ${firstErr.message}; old.reddit.com returned no results`);
+  }
   // Both "succeeded" with zero results — return old.reddit.com's version
   // since it carries the diagnostic _debug snippet for further troubleshooting.
   return secondResults;
