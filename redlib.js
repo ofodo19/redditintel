@@ -2,56 +2,162 @@ import * as cheerio from "cheerio";
 import axios from "axios";
 
 // -----------------------------------------------------------------------
-// Fallback for when old.reddit.com's logged-out access is blocked (which
-// started happening ~July 2026 — see conversation notes). Redlib is a
-// self-hostable, open-source Reddit front-end that renders plain
-// server-side HTML (no JS needed to view it), so if you've deployed your
-// own instance and set REDLIB_URL, this module gets tried when the
-// old.reddit.com path fails.
+// Redlib source for Reddit search + thread expand.
 //
-// Honest caveat carried over from the research that led here: Redlib
-// fetches Reddit's own .json endpoints internally, the same mechanism
-// that's under pressure generally — self-hosting isn't a guaranteed fix,
-// just a reasonable, low-cost thing to try. If it also fails, that
-// failure gets surfaced clearly rather than silently swallowed.
+// Configuration (all optional except REDLIB_URL or REDLIB_URLS):
+//   REDLIB_URL   your own instance (primary; gets the patient cold-start retry)
+//   REDLIB_URLS  comma-separated extra instances tried in order after the
+//                primary, e.g. "https://redlib.example.org,https://other.example"
+//                These get one quick attempt each (no cold-start retry).
+//   REDLIB_QUICK_TIMEOUT_MS       default 10000
+//   REDLIB_COLD_START_TIMEOUT_MS  default 70000
+//   REDLIB_COOLDOWN_MS            default 120000 — how long an instance that
+//                                 just failed is skipped, so a blocked
+//                                 instance doesn't slow every request.
 //
-// Selectors below are taken directly from Redlib's actual template source
-// (github.com/redlib-org/redlib/templates/{search,post,comment,utils}.html)
-// rather than guessed — should stay accurate unless Redlib changes its
-// own markup.
+// Failure handling:
+//   * Redlib's own error page (e.g. "Failed to parse page JSON data" when
+//     Reddit answers it with 403) is detected and fails FAST — no 70s retry,
+//     because waiting won't fix a blocked IP.
+//   * Only timeouts / 502-504 / connection resets are treated as a cold
+//     start and get the long retry (primary instance only).
+//   * A page that is neither results nor a recognisable error (unexpected
+//     markup) throws, instead of looking like "0 results".
+//   * If every instance fails, one error lists why each one failed.
 // -----------------------------------------------------------------------
 
-const REDLIB_URL = (process.env.REDLIB_URL || "").replace(/\/$/, "");
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)";
 
-// Render's free tier sleeps a service after ~15 min of no traffic, and
-// waking it back up can take 30-60+ seconds for something like Redlib (a
-// compiled Rust binary in a Docker image — slower to cold-start than a
-// typical Node app). A single ~25s timeout was giving up before a cold
-// start actually finished, which is why this looked like it "only works
-// right after visiting the URL manually" — that visit was the thing
-// waking it up; the app's own request was timing out before that
-// finished. Fixed with two stages: a quick check first (fast when already
-// warm, the common case if you've set up a keep-alive ping), then one
-// patient retry with a much longer timeout if that fails, to cover a cold
-// start that's now actually in progress (the first request is usually
-// what triggers Render to start spinning the container up at all).
 const QUICK_TIMEOUT_MS = Number(process.env.REDLIB_QUICK_TIMEOUT_MS) || 10000;
 const COLD_START_TIMEOUT_MS = Number(process.env.REDLIB_COLD_START_TIMEOUT_MS) || 70000;
+const COOLDOWN_MS = Number(process.env.REDLIB_COOLDOWN_MS) || 120000;
 
-export function redlibEnabled() {
-  return Boolean(REDLIB_URL);
+function cleanUrl(u) {
+  return String(u || "").trim().replace(/\/+$/, "");
 }
 
-async function fetchHtml(url) {
-  try {
-    const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: QUICK_TIMEOUT_MS });
-    return res.data;
-  } catch (err) {
-    // Give it one patient retry — likely a cold start now underway.
-    const res = await axios.get(url, { headers: { "User-Agent": USER_AGENT }, timeout: COLD_START_TIMEOUT_MS });
-    return res.data;
+// Primary first, then extras; de-duplicated.
+const INSTANCES = (() => {
+  const primary = cleanUrl(process.env.REDLIB_URL);
+  const extras = (process.env.REDLIB_URLS || "").split(",").map(cleanUrl).filter(Boolean);
+  const out = [];
+  for (const u of [primary, ...extras]) if (u && !out.includes(u)) out.push(u);
+  return out.map((url, i) => ({ url, primary: i === 0 && url === primary }));
+})();
+
+// url -> timestamp until which the instance is skipped
+const cooldownUntil = new Map();
+
+export function redlibEnabled() {
+  return INSTANCES.length > 0;
+}
+
+// Thrown for "the instance answered, but it can't serve us" (blocked by
+// Reddit, error page, unexpected markup). Never retried.
+class RedlibInstanceError extends Error {
+  constructor(message, { retryable = false } = {}) {
+    super(message);
+    this.retryable = retryable;
   }
+}
+
+// Recognises Redlib's own error page. Its title is the error message itself
+// (e.g. "Failed to parse page JSON data: expected value at line 1 column 1 |
+// /r/popular/new.json"), and it's served instead of any posts.
+function detectRedlibError(html, $) {
+  if (!html) return "empty response";
+  const text = $("body").text();
+  const m =
+    text.match(/Failed to parse page JSON data[^\n|]*/i) ||
+    text.match(/Too many requests[^\n]*/i) ||
+    text.match(/Reddit (?:API )?(?:returned|error)[^\n]*/i) ||
+    text.match(/Rate limit[^\n]*/i);
+  if (m) return m[0].trim().slice(0, 160);
+  if ($("#error, .error").length && !$("div.post").length) {
+    return $("#error h1, .error h1, h1").first().text().trim().slice(0, 160) || "Redlib error page";
+  }
+  return null;
+}
+
+async function request(url, timeoutMs) {
+  let res;
+  try {
+    res = await axios.get(url, {
+      headers: { "User-Agent": USER_AGENT },
+      timeout: timeoutMs,
+      validateStatus: () => true, // inspect status ourselves
+      responseType: "text",
+      transformResponse: (d) => d,
+    });
+  } catch (err) {
+    const code = err.code || "";
+    const timedOut = code === "ECONNABORTED" || code === "ETIMEDOUT" || /timeout/i.test(err.message || "");
+    const reset = code === "ECONNRESET" || code === "EPIPE";
+    throw new RedlibInstanceError(timedOut ? `timed out after ${timeoutMs}ms` : `network error ${code || err.message}`, {
+      retryable: timedOut || reset, // ENOTFOUND / ECONNREFUSED won't fix themselves
+    });
+  }
+  // Render's proxy answers 502/503/504 while a sleeping service wakes up.
+  if ([502, 503, 504].includes(res.status)) {
+    throw new RedlibInstanceError(`HTTP ${res.status} (instance waking up or down)`, { retryable: true });
+  }
+  return res;
+}
+
+// Fetch a page from one instance. Cold-start retry only when allowed.
+async function fetchHtml(instance, path) {
+  const url = `${instance.url}${path}`;
+  let res;
+  try {
+    res = await request(url, QUICK_TIMEOUT_MS);
+  } catch (err) {
+    if (!(err instanceof RedlibInstanceError) || !err.retryable || !instance.primary) throw err;
+    res = await request(url, COLD_START_TIMEOUT_MS); // likely a cold start now underway
+  }
+  const html = typeof res.data === "string" ? res.data : String(res.data ?? "");
+  return { html, status: res.status };
+}
+
+// Run `op(instance)` against each instance until one succeeds.
+async function withInstances(opName, op) {
+  if (!redlibEnabled()) throw new Error("REDLIB_URL is not configured");
+  const now = Date.now();
+  const failures = [];
+  let tried = 0;
+
+  for (const inst of INSTANCES) {
+    const until = cooldownUntil.get(inst.url) || 0;
+    if (until > now) {
+      failures.push(`${inst.url}: skipped (cooling down, ${Math.round((until - now) / 1000)}s left)`);
+      continue;
+    }
+    tried++;
+    try {
+      const result = await op(inst);
+      cooldownUntil.delete(inst.url);
+      return result;
+    } catch (err) {
+      cooldownUntil.set(inst.url, Date.now() + COOLDOWN_MS);
+      failures.push(`${inst.url}: ${err.message}`);
+    }
+  }
+
+  // Everything was in cooldown: give the primary one fresh chance rather than
+  // locking the app out for the whole cooldown window.
+  if (tried === 0) {
+    failures.length = 0;
+    const inst = INSTANCES[0];
+    try {
+      const result = await op(inst);
+      cooldownUntil.delete(inst.url);
+      return result;
+    } catch (err) {
+      cooldownUntil.set(inst.url, Date.now() + COOLDOWN_MS);
+      failures.push(`${inst.url}: ${err.message}`);
+    }
+  }
+
+  throw new Error(`Redlib ${opName} unavailable — ${failures.join("; ")}`);
 }
 
 // "Oct 13 2026, 07:12:55 UTC" -> unix seconds (null if the title isn't a parseable date)
@@ -92,41 +198,59 @@ function parseRedlibSearchResults($, limit) {
   return results;
 }
 
+
 export async function searchRedlib(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
-  if (!redlibEnabled()) throw new Error("REDLIB_URL is not configured");
-  const base = subreddit ? `${REDLIB_URL}/r/${encodeURIComponent(subreddit)}` : REDLIB_URL;
-  let url = `${base}/search?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
-  if (timeRange) url += `&t=${encodeURIComponent(timeRange)}`;
+  return withInstances("search", (inst) => searchOneInstance(inst, query, { subreddit, sort, limit, timeRange }));
+}
+
+async function searchOneInstance(inst, query, { subreddit, sort, limit, timeRange }) {
+  const basePath = subreddit ? `/r/${encodeURIComponent(subreddit)}` : "";
+  let path = `${basePath}/search?q=${encodeURIComponent(query)}&sort=${sort}&restrict_sr=${subreddit ? "on" : "off"}`;
+  if (timeRange) path += `&t=${encodeURIComponent(timeRange)}`;
 
   const allResults = [];
-  let nextUrl = url;
+  let nextPath = path;
   let pageCount = 0;
   const MAX_PAGES = 10;
 
-  while (nextUrl && allResults.length < limit && pageCount < MAX_PAGES) {
-    const html = await fetchHtml(nextUrl);
+  while (nextPath && allResults.length < limit && pageCount < MAX_PAGES) {
+    const { html, status } = await fetchHtml(inst, nextPath);
     const $ = cheerio.load(html);
     const pageResults = parseRedlibSearchResults($, Infinity);
-    if (!pageResults.length) break;
+
+    if (!pageResults.length) {
+      // On the first page, "no posts" is only believable if Redlib says so
+      // cleanly. An error page / non-200 / unknown markup must fail loudly
+      // so the next instance (or old.reddit.com) gets a turn.
+      if (pageCount === 0) {
+        const redlibErr = detectRedlibError(html, $);
+        if (redlibErr) throw new RedlibInstanceError(`Redlib error page: ${redlibErr}`);
+        if (status >= 400) throw new RedlibInstanceError(`HTTP ${status}`);
+        const looksLikeRedlib = $("nav#logo, #search, footer, .post, #posts").length > 0 || /redlib/i.test(html);
+        if (!looksLikeRedlib) throw new RedlibInstanceError("unrecognised page (not Redlib markup)");
+      }
+      break;
+    }
     for (const r of pageResults) allResults.push(r);
 
     // Redlib's own pagination uses ?after=<cursor> in the NEXT link.
     const nextHref = $("footer a[href*='after=']").first().attr("href");
     if (!nextHref) break;
-    const resolvedNext = nextHref.startsWith("http") ? nextHref : `${base}/search${nextHref.startsWith("?") ? nextHref : "?" + nextHref}`;
-    if (resolvedNext === nextUrl) break;
-    nextUrl = resolvedNext;
+    let candidate;
+    if (nextHref.startsWith("http")) {
+      try { const u = new URL(nextHref); candidate = u.pathname + u.search; } catch { break; }
+    } else {
+      candidate = `${basePath}/search${nextHref.startsWith("?") ? nextHref : "?" + nextHref}`;
+    }
+    if (candidate === nextPath) break;
+    nextPath = candidate;
     pageCount++;
   }
 
   // Keep permalink as a bare path (e.g. "/r/mit/comments/xxx/slug/"), not
-  // prefixed with the Redlib domain — Redlib mirrors Reddit's own permalink
-  // structure exactly, so this stays consistent with what old.reddit.com
-  // results already look like. That matters for two things: the app's
-  // "View on Reddit ↗" link should always point at real reddit.com
-  // regardless of which source actually served the data, and fetchPost()'s
-  // Redlib-first/old.reddit-fallback logic works uniformly on a bare path
-  // either way.
+  // prefixed with any Redlib domain — Redlib mirrors Reddit's permalink
+  // structure, so "View on Reddit ↗" always points at real reddit.com no
+  // matter which instance (or old.reddit.com) served the data.
   return allResults.slice(0, limit).map((r) => ({
     ...r,
     permalink: r.permalink.startsWith("http") ? new URL(r.permalink).pathname : r.permalink,
@@ -155,15 +279,28 @@ function parseRedlibComments($, container) {
   return comments;
 }
 
-export async function fetchRedlibPost(permalinkOrUrl) {
-  if (!redlibEnabled()) throw new Error("REDLIB_URL is not configured");
-  const url = permalinkOrUrl.startsWith("http") && permalinkOrUrl.includes(REDLIB_URL)
-    ? permalinkOrUrl
-    : `${REDLIB_URL}${permalinkOrUrl.startsWith("http") ? new URL(permalinkOrUrl).pathname : permalinkOrUrl}`;
 
-  const html = await fetchHtml(url);
+export async function fetchRedlibPost(permalinkOrUrl) {
+  // Always reduce to a bare path so the same input works on any instance.
+  let path = permalinkOrUrl;
+  if (permalinkOrUrl.startsWith("http")) {
+    try { const u = new URL(permalinkOrUrl); path = u.pathname + u.search; } catch { /* keep as is */ }
+  }
+  if (!path.startsWith("/")) path = "/" + path;
+  return withInstances("post fetch", (inst) => fetchPostOneInstance(inst, path));
+}
+
+async function fetchPostOneInstance(inst, path) {
+  const { html, status } = await fetchHtml(inst, path);
   const $ = cheerio.load(html);
   const postEl = $("div.post.highlighted").first();
+
+  if (!postEl.length) {
+    const redlibErr = detectRedlibError(html, $);
+    if (redlibErr) throw new RedlibInstanceError(`Redlib error page: ${redlibErr}`);
+    if (status >= 400) throw new RedlibInstanceError(`HTTP ${status}`);
+    throw new RedlibInstanceError("post not found in page (unexpected markup)");
+  }
 
   const post = {
     id: postEl.attr("id"),
@@ -172,12 +309,11 @@ export async function fetchRedlibPost(permalinkOrUrl) {
     score: parseInt(postEl.find("div.post_score").first().text().trim(), 10) || 0,
     selftext: postEl.find("div.post_body").first().text().trim(),
     subreddit: (postEl.find("a.post_subreddit").first().text().trim() || "").replace(/^r\//, ""),
-    permalink: url,
+    permalink: `${inst.url}${path}`,
   };
 
   // Each top-level comment is wrapped in its own <div class="thread"> per
-  // Redlib's post.html — this is the real structure, confirmed from source
-  // (not guessed), replacing an earlier over-complicated attempt.
+  // Redlib's post.html.
   post.comments = [];
   $("div.thread > div.comment").each((_, el) => {
     post.comments.push(parseOneRedlibComment($, $(el)));
