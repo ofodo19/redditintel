@@ -35,7 +35,7 @@ function initScrapeDoKeys() {
 
 const scrapeDoRotator = initScrapeDoKeys();
 
-async function fetchRaw(url, { render = true, countryCode } = {}) {
+async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
   if (!scrapeDoRotator || scrapeDoRotator.getAllKeys().length === 0) {
     throw new Error('Scrape.do not configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, SCRAPE_DO_API_KEY_2, etc.)');
   }
@@ -53,6 +53,7 @@ async function fetchRaw(url, { render = true, countryCode } = {}) {
     try {
       const params = new URLSearchParams({ token, url, render: render ? 'true' : 'false' });
       if (countryCode) params.set('geoCode', countryCode.toLowerCase());
+      if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
       const res = await fetch(`https://api.scrape.do/?${params.toString()}`);
 

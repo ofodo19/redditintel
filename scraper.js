@@ -1,6 +1,7 @@
 import * as cheerio from "cheerio";
 import { fetchWithRetry } from "./proxy.js";
 import { redlibEnabled, searchRedlib, fetchRedlibPost } from "./redlib.js";
+import { searchRedditJson, fetchRedditPostJson } from "./redditSource.js";
 
 const BASE_URL = "https://old.reddit.com";
 const USER_AGENT = "signal-log-personal/1.0 (contact: you@example.com)"; // set a real contact
@@ -219,10 +220,20 @@ async function searchOldReddit(query, { subreddit, sort = "relevance", limit = 2
 // Redlib is the priority when available. old.reddit.com is the fallback,
 // tried automatically if Redlib fails, returns nothing, or isn't configured.
 export async function searchReddit(query, opts = {}) {
+  // 1) Reddit JSON via scraping services (OAuth API as its fallback).
+  let jsonErr = null;
+  try {
+    const r = await searchRedditJson(query, opts);
+    if (r.length > 0) return r;
+  } catch (err) {
+    jsonErr = err;
+  }
+
+  // 2) Legacy sources, only if the above failed or found nothing: Redlib
+  //    (when REDLIB_URL is set), then old.reddit.com.
   let firstResults = [];
   let firstErr = null;
   let firstSource = null;
-
   if (redlibEnabled()) {
     firstSource = "redlib";
     try {
@@ -231,10 +242,8 @@ export async function searchReddit(query, opts = {}) {
       firstErr = err;
     }
   }
-
   if (firstResults.length > 0) return firstResults;
 
-  // Redlib wasn't configured, failed, or returned nothing — try old.reddit.com.
   let secondResults = [];
   let secondErr = null;
   try {
@@ -244,29 +253,18 @@ export async function searchReddit(query, opts = {}) {
   }
 
   if (secondResults.length > 0) {
-    if (firstSource) {
-      Object.defineProperty(secondResults, "_debug", {
-        value: { source: "old.reddit.com", fallbackReason: firstErr ? firstErr.message : "Redlib returned 0 results" },
-        enumerable: false,
-      });
-    }
+    Object.defineProperty(secondResults, "_debug", {
+      value: { source: "old.reddit.com", fallbackReason: (jsonErr && jsonErr.message) || (firstErr && firstErr.message) || "no results from earlier sources" },
+      enumerable: false,
+    });
     return secondResults;
   }
 
-  // Both came back empty/failed — surface whatever's most informative.
-  if (firstErr && secondErr) {
-    throw new Error(`Redlib failed (${firstErr.message}); old.reddit.com also failed (${secondErr.message})`);
-  }
-  if (secondErr) throw secondErr;
-  // Redlib errored AND old.reddit.com came back empty (its logged-out shell
-  // returns 200 with nothing). Surface Redlib's reason instead of a silent
-  // "0 results" that looks like a bad query.
-  if (firstErr) {
-    throw new Error(`Reddit source unavailable — ${firstErr.message}; old.reddit.com returned no results`);
-  }
-  // Both "succeeded" with zero results — return old.reddit.com's version
-  // since it carries the diagnostic _debug snippet for further troubleshooting.
-  return secondResults;
+  // Everything failed or came back empty. If the JSON source answered
+  // cleanly with zero posts and nothing errored, that's a genuine "no results".
+  if (!jsonErr && !firstErr && !secondErr) return secondResults;
+  const reasons = [jsonErr && jsonErr.message, firstErr && `Redlib: ${firstErr.message}`, secondErr && `old.reddit.com: ${secondErr.message}`].filter(Boolean);
+  throw new Error(`Reddit unavailable — ${reasons.join(" | ")}`);
 }
 
 function parseComments($, container) {
@@ -335,21 +333,28 @@ function extractRedditPath(permalinkOrUrl) {
 // reason (old.reddit.com's logged-out access has been unreliable).
 export async function fetchPost(permalinkOrUrl) {
   const path = extractRedditPath(permalinkOrUrl);
-  let redlibErr = null;
+  const errs = [];
+
+  try {
+    const post = await fetchRedditPostJson(path);
+    if (post.title || post.comments.length) return post;
+  } catch (err) {
+    errs.push(err.message);
+  }
 
   if (redlibEnabled()) {
     try {
       const post = await fetchRedlibPost(path);
-      if (post.title || post.comments.length) return post; // looks like real content
+      if (post.title || post.comments.length) return post;
     } catch (err) {
-      redlibErr = err;
+      errs.push(`Redlib: ${err.message}`);
     }
   }
 
   try {
     return await fetchOldRedditPost(path);
   } catch (err) {
-    if (redlibErr) throw new Error(`Redlib failed (${redlibErr.message}); old.reddit.com also failed (${err.message})`);
-    throw err;
+    errs.push(`old.reddit.com: ${err.message}`);
+    throw new Error(`Reddit unavailable — ${errs.join(" | ")}`);
   }
 }

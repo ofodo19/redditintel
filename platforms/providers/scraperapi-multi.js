@@ -46,7 +46,7 @@ function isConfigured() {
   return Boolean(scraperApiRotator && scraperApiRotator.getAllKeys().length);
 }
 
-async function fetchRaw(url, { render = true, countryCode } = {}) {
+async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
   if (!isConfigured()) {
     throw new Error('ScraperAPI not configured (SCRAPERAPI_API_KEY or SCRAPERAPI_API_KEY_1, SCRAPERAPI_API_KEY_2, etc.)');
   }
@@ -64,6 +64,7 @@ async function fetchRaw(url, { render = true, countryCode } = {}) {
     try {
       const params = new URLSearchParams({ api_key: key, url, render: render ? 'true' : 'false' });
       if (countryCode) params.set('country_code', countryCode.toLowerCase());
+      if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
       const res = await fetch(`https://api.scraperapi.com/?${params.toString()}`);
 

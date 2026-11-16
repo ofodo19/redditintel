@@ -21,7 +21,7 @@ the key from its ⚙ settings).
 
 ```
 server.js            Express entry (API-key check, Reddit routes, mounts /api/platforms)
-scraper.js redlib.js proxy.js keys.js   Reddit side (unchanged)
+scraper.js redditSource.js redlib.js proxy.js keys.js   Reddit side (redditSource.js is the primary source)
 platforms/           signal2 code, kept CommonJS (own package.json) — routes.js, config.js,
                      queryParser.js, quota.js, providers/*
 index.html           single-file UI (Reddit tab + scoped platforms panel)
@@ -59,3 +59,17 @@ Reloading restores the active tab, every field, the last results of **both** tab
 expanded (their content is cached on-device, so reopening makes no new request) and the scroll position.
 A new search clears that cache. Stored under `sl:*` keys in localStorage (oldest cached posts are dropped if
 storage fills up). Provider names are never shown in results; fetch errors are logged server-side only.
+
+## Reddit source order (Redlib no longer required)
+
+Reddit now returns 403 to Redlib on Render's IP, so search and thread-expand try, in order:
+
+1. **Reddit JSON through your Scrape.do / ScraperAPI keys** (`redditSource.js`) — standard tier first,
+   then the premium/residential tier only if standard is blocked. The tier that worked is tried first next time.
+   Identical requests are cached for 60 s so they don't burn credits.
+2. **Official Reddit OAuth API** — only if step 1 fails. Set `REDDIT_CLIENT_ID`, `REDDIT_CLIENT_SECRET`
+   (and optionally `REDDIT_USERNAME`, `REDDIT_USER_AGENT`). Skipped when unset.
+3. Legacy Redlib (only if `REDLIB_URL` is set), then old.reddit.com.
+
+Optional env: `REDDIT_PROXY_TIER` (`auto` | `standard` | `premium`), `REDDIT_MAX_PAGES` (default 5),
+`REDDIT_CACHE_TTL_MS`. The `debug.source` field on `/api/search` responses shows which path answered.
