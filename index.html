@@ -49,6 +49,17 @@
   .mode-toggle { display: flex; gap: 0.35rem; margin-bottom: 1rem; flex-wrap: wrap; }
   .mode-toggle button { flex: 1 1 auto; min-width: 30%; padding: 0.5rem 0.4rem; font-size: 0.66rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); }
   .mode-toggle button[data-active="true"] { background: var(--ink); color: var(--paper); }
+  .mode-more { position: relative; flex: 0 0 auto; }
+  .mode-more__btn { display: block; padding: 0.5rem 0.7rem; font-size: 0.66rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); cursor: pointer; user-select: none; font-family: inherit; }
+  .mode-more__btn[aria-expanded="true"] { background: var(--ink); color: var(--paper); }
+  .mode-more__menu { display: none; position: absolute; right: 0; top: calc(100% + 0.25rem); z-index: 50; min-width: 13rem; max-width: 80vw; background: var(--paper-card); border: 1px solid var(--ink); box-shadow: 0 4px 14px rgba(0,0,0,0.18); padding: 0.35rem; }
+  .mode-more__menu.open { display: block; }
+  .mode-more__item { display: flex; align-items: center; gap: 0.55rem; padding: 0.45rem 0.5rem; font-size: 0.78rem; color: var(--ink); cursor: pointer; }
+  .mode-more__item:hover { background: rgba(0,0,0,0.06); }
+  .mode-more__item input { width: auto; margin: 0; }
+  .mode-more__sep { border-top: 1px solid var(--rule); margin: 0.3rem 0; }
+  .mode-more__actions { display: flex; gap: 0.5rem; padding: 0.2rem 0.5rem; font-family: var(--font-mono); font-size: 0.62rem; letter-spacing: 0.06em; text-transform: uppercase; }
+  .mode-more__actions a { color: var(--ink); text-decoration: underline; cursor: pointer; }
   .field { margin-bottom: 0.9rem; }
   .field label { display: block; font-family: var(--font-mono); font-size: 0.66rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-bottom: 0.3rem; }
   .field input, .field select { width: 100%; border: 1px solid var(--ink); background: var(--paper-card); color: var(--ink); font-size: 0.88rem; padding: 0.5rem 0.6rem; }
@@ -174,7 +185,11 @@
 
   <div class="mode-toggle">
     <button data-mode="search" data-active="true">Reddit Search</button>
-    <button data-mode="platforms" data-active="false">X · FB · LinkedIn · Craigslist · Web · Univ.</button>
+    <button data-mode="platforms" data-active="false">X · FB · LinkedIn · Craigslist · Web · Univ. · IG · Threads · Bluesky</button>
+    <div class="mode-more" id="pfMore">
+      <span class="mode-more__btn" id="pfMoreBtn" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false">Platforms ▾</span>
+      <div class="mode-more__menu" id="pfMoreMenu" role="menu"></div>
+    </div>
   </div>
 
   <div id="redditPanel">
@@ -841,7 +856,7 @@ window.SLStore = {
 </script>
 <script>
 /* Multi-platform search (X / Twitter, Facebook, LinkedIn, Craigslist, General Web, University
-   Research). Uses the same fields, Advanced filters (Must / Any / Ignore) and entry layout as
+   Research, Instagram, Threads, Bluesky). Uses the same fields, Advanced filters (Must / Any / Ignore) and entry layout as
    Reddit Search. Terms are sent to the server as separate lists — there is no query syntax. */
 (function () {
   var $ = function (id) { return document.getElementById(id); };
@@ -852,8 +867,14 @@ window.SLStore = {
     { id: "linkedin", name: "LinkedIn", short: "LinkedIn" },
     { id: "craigslist", name: "Craigslist", short: "Craigslist" },
     { id: "web", name: "General Web", short: "Web" },
-    { id: "university", name: "University Research", short: "University" }
+    { id: "university", name: "University Research", short: "University" },
+    { id: "instagram", name: "Instagram", short: "Instagram" },
+    { id: "threads", name: "Threads", short: "Threads" },
+    { id: "bluesky", name: "Bluesky", short: "Bluesky" }
   ];
+  // Platforms that existed before Instagram / Threads / Bluesky were added. Used so that an
+  // older saved selection keeps its choices while the new toggles start switched on.
+  var LEGACY_PLATFORM_IDS = ["x", "facebook", "linkedin", "craigslist", "web", "university"];
   var COUNTRIES = [
     { id: "us", name: "United States" },
     { id: "uk", name: "United Kingdom" },
@@ -1074,6 +1095,57 @@ window.SLStore = {
       return '<button type="button" data-kind="countries" data-id="' + c.id + '" data-active="' +
         state.countries.has(c.id) + '">' + esc(c.name) + "</button>";
     }).join("");
+    renderMoreMenu();
+  }
+
+  // ---- "Platforms ▾" dropdown in the tab bar (same selection as the toggle buttons) ----
+  var moreBtn = $("pfMoreBtn"), moreMenu = $("pfMoreMenu");
+
+  function renderMoreMenu() {
+    if (!moreMenu) return;
+    moreMenu.innerHTML = PLATFORMS.map(function (p) {
+      return '<label class="mode-more__item"><input type="checkbox" data-id="' + p.id + '"' +
+        (state.platforms.has(p.id) ? " checked" : "") + " /> " + esc(p.name) + "</label>";
+    }).join("") + '<div class="mode-more__sep"></div><div class="mode-more__actions">' +
+      '<a data-act="all">All</a><a data-act="none">None</a></div>';
+  }
+
+  function openMoreMenu(on) {
+    if (!moreMenu) return;
+    moreMenu.classList.toggle("open", on);
+    moreBtn.setAttribute("aria-expanded", on ? "true" : "false");
+  }
+
+  function showPlatformsTab() {
+    var tab = document.querySelector('.mode-toggle button[data-mode="platforms"]');
+    if (tab && tab.getAttribute("data-active") !== "true") tab.click();
+  }
+
+  if (moreBtn && moreMenu) {
+    moreBtn.addEventListener("click", function (e) { e.stopPropagation(); openMoreMenu(!moreMenu.classList.contains("open")); });
+    moreBtn.addEventListener("keydown", function (e) {
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openMoreMenu(!moreMenu.classList.contains("open")); }
+    });
+    moreMenu.addEventListener("click", function (e) { e.stopPropagation(); });
+    moreMenu.addEventListener("change", function (e) {
+      var cb = e.target.closest("input[data-id]");
+      if (!cb) return;
+      var id = cb.getAttribute("data-id");
+      if (cb.checked) state.platforms.add(id); else state.platforms["delete"](id);
+      showPlatformsTab();
+      renderToggles();
+      save();
+    });
+    moreMenu.addEventListener("click", function (e) {
+      var a = e.target.closest("a[data-act]");
+      if (!a) return;
+      state.platforms = new Set(a.getAttribute("data-act") === "all" ? PLATFORMS.map(function (p) { return p.id; }) : []);
+      showPlatformsTab();
+      renderToggles();
+      save();
+    });
+    document.addEventListener("click", function () { openMoreMenu(false); });
+    document.addEventListener("keydown", function (e) { if (e.key === "Escape") openMoreMenu(false); });
   }
 
   function onToggleClick(e) {
@@ -1104,6 +1176,7 @@ window.SLStore = {
       localStorage.setItem(STORE_KEY, JSON.stringify({
         fields: fields,
         platforms: Array.from(state.platforms),
+        knownPlatforms: PLATFORMS.map(function (p) { return p.id; }),
         countries: Array.from(state.countries),
         advOpen: els.advFields.classList.contains("open")
       }));
@@ -1119,6 +1192,9 @@ window.SLStore = {
       var knownC = COUNTRIES.map(function (c) { return c.id; });
       var ps = (saved.platforms || []).filter(function (id) { return knownP.indexOf(id) > -1; });
       var cs = (saved.countries || []).filter(function (id) { return knownC.indexOf(id) > -1; });
+      // Any platform added since this selection was saved starts enabled (like a fresh install).
+      var seenP = Array.isArray(saved.knownPlatforms) ? saved.knownPlatforms : LEGACY_PLATFORM_IDS;
+      knownP.forEach(function (id) { if (seenP.indexOf(id) === -1 && ps.indexOf(id) === -1) ps.push(id); });
       state.platforms = new Set(ps);
       state.countries = new Set(cs);
       if (saved.advOpen) {

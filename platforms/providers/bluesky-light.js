@@ -48,7 +48,7 @@ async function searchBluesky(query, { limit = 15 } = {}) {
     });
   } catch (err) {
     console.error('[bluesky-light]', err.message);
-    return [];
+    throw err; // the route records this and falls back to Google discovery
   }
 }
 

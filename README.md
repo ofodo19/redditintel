@@ -73,3 +73,16 @@ Reddit now returns 403 to Redlib on Render's IP, so search and thread-expand try
 
 Optional env: `REDDIT_PROXY_TIER` (`auto` | `standard` | `premium`), `REDDIT_MAX_PAGES` (default 5),
 `REDDIT_CACHE_TTL_MS`. The `debug.source` field on `/api/search` responses shows which path answered.
+
+## Instagram · Threads · Bluesky toggles
+
+The platforms tab has three more toggle buttons: **Instagram**, **Threads** and **Bluesky** (on by default, like the rest;
+an older saved selection keeps its choices and just gets the new ones switched on). They return entries in the same
+layout, with the time range / Ignore filters, "Search on …" links and click-to-expand.
+
+- Bluesky: public API first; if it returns nothing or fails, falls back to Google discovery (`site:bsky.app`).
+  Clicking a Bluesky result reads the full post, like/reply/repost counts and replies from the public API.
+- Instagram / Threads: light public viewers first, then Google discovery (needs `SERPER_API_KEY`).
+
+The platforms tab label now lists all nine platforms, with a **Platforms ▾** dropdown beside it (desktop and mobile).
+It holds a checkbox per platform, kept in sync with the toggle buttons, plus All / None; picking one switches to the platforms tab.

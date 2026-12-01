@@ -187,6 +187,7 @@ function buildLauncherUrl(platformId, searchString, country) {
     case 'facebook': return `https://www.facebook.com/search/posts/?q=${q}`;
     case 'instagram': return `https://www.instagram.com/explore/search/keyword/?q=${q}`;
     case 'threads': return `https://www.threads.net/search?q=${q}&serp_type=default`;
+    case 'bluesky': return `https://bsky.app/search?q=${q}`;
     case 'craigslist': {
       const city = (country && country.craigslistCities && country.craigslistCities[0]) || 'newyork';
       return `https://${city}.craigslist.org/search/gigs?query=${q}`;
@@ -264,8 +265,16 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
           allResults.push(...kept);
           notes.push(`Bluesky: public API returned ${raw.length}, ${kept.length} kept`);
         } catch (e) {
-          errors.push(`Bluesky: ${e.message}`);
+          notes.push(`Bluesky public API failed: ${e.message}`);
         }
+        // Same safety net the other social platforms have: if the public API gave nothing,
+        // fall back to Google discovery (site:bsky.app) so the toggle still returns entries.
+        if (!allResults.some(r => r.platform === 'bluesky')) {
+          const disc = await getLauncherDiscovery('bluesky', parsed, searchString, countryList, timeRange, notes);
+          if (Array.isArray(disc)) allResults.push(...disc);
+          else if (disc && disc.error) errors.push(disc.error);
+        }
+        launcherLinks.bluesky = buildLauncherUrl('bluesky', searchString, COUNTRIES[countryList[0]]);
       }
     }
 
@@ -301,6 +310,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
           const light = await instagramLight.searchInstagramLight(searchString, { limit: 12 });
           const kept = light
             .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
             .map((r, i) => ({
               id: `ig_light_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
               platform: 'instagram',
@@ -472,6 +482,47 @@ router.post('/expand', async (req, res) => {
         });
       } catch (clErr) {
         console.error('Craigslist direct posting fetch failed, falling back to generic fetch chain:', clErr.message);
+      }
+    }
+
+    // Bluesky: bsky.app is a JavaScript app, so read the post (and replies) from the public API.
+    const bsky = url.match(/^https?:\/\/bsky\.app\/profile\/([^/]+)\/post\/([A-Za-z0-9]+)/i);
+    if (bsky) {
+      try {
+        const r = await fetch(
+          `https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?depth=1&parentHeight=0&uri=${encodeURIComponent(`at://${bsky[1]}/app.bsky.feed.post/${bsky[2]}`)}`,
+          { headers: { Accept: 'application/json', 'User-Agent': 'signal-research-console/1.0' }, signal: AbortSignal.timeout(10000) }
+        );
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const post = data && data.thread && data.thread.post;
+        if (!post || !post.record) throw new Error('post not found');
+        const text = String(post.record.text || '').trim();
+        const replies = ((data.thread.replies) || []).filter(x => x && x.post && x.post.record).slice(0, 25);
+        const commentsText = replies.length
+          ? replies.map(x => `@${x.post.author.handle}: ${String(x.post.record.text || '').trim()}`).join('\n\n')
+          : null;
+        const linkFacets = [];
+        ((post.record.facets) || []).forEach(f => (f.features || []).forEach(ft => { if (ft.uri) linkFacets.push({ url: ft.uri, label: '' }); }));
+        const stats = {};
+        if (post.likeCount != null) stats.reactions = String(post.likeCount);
+        if (post.replyCount != null) stats.comments = String(post.replyCount);
+        if (post.repostCount != null) stats.shares = String(post.repostCount);
+        return res.json({
+          title: `@${post.author.handle}`,
+          author: post.author.displayName || post.author.handle,
+          date: post.record.createdAt || post.indexedAt || '',
+          siteName: 'Bluesky',
+          text: text || '(no text)',
+          stats,
+          links: mergeLinks(linkFacets, text, url),
+          emails: mergeEmails([], text),
+          commentsText,
+          commentsCount: post.replyCount || replies.length,
+          fromCache: false, sourceUrl: url, countryCode: null,
+        });
+      } catch (bskyErr) {
+        console.error('Bluesky post fetch failed, falling back to generic fetch chain:', bskyErr.message);
       }
     }
 
