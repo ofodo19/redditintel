@@ -72,10 +72,11 @@ function stripHtml(str) {
 // Search — via official RSS feed, per city/category
 // ---------------------------------------------------------------------------
 
-// Categories where research-study/survey/focus-group ads most commonly get posted:
-//   etc = Jobs > Et Cetera (the single most common spot for these ads)
-//   ggg = Gigs             (also very common)
-const DEFAULT_CATEGORIES = ['etc', 'ggg'];
+// Categories where research-study / survey / focus-group / paid-study ads most commonly appear.
+// etc = Jobs > Et Cetera (still the densest)
+// ggg = Gigs
+// vnn = Volunteer (sometimes used for research recruitment)
+const DEFAULT_CATEGORIES = ['etc', 'ggg', 'vnn'];
 
 async function searchOneCityCategory(city, category, query, limit) {
   const url = `https://${city}.craigslist.org/search/${encodeURIComponent(category)}?query=${encodeURIComponent(query)}&format=rss`;
@@ -86,16 +87,19 @@ async function searchOneCityCategory(city, category, query, limit) {
   $('item').each((_, el) => {
     if (items.length >= limit) return;
     const $el = $(el);
-    // Craigslist's RSS is RSS 1.0 (RDF): the date lives in <dc:date>, not <pubDate>. Accept both.
+    // Craigslist RSS is RSS 1.0 (RDF): date lives in <dc:date>, not always <pubDate>. Accept both.
     const pubDateStr = (
       $el.find('pubDate').first().text() ||
       $el.find('dc\\:date').first().text() ||
       $el.find('date').first().text()
     ).trim();
     const parsedDate = pubDateStr ? new Date(pubDateStr) : null;
+    const title = $el.find('title').first().text().trim();
+    const link = $el.find('link').first().text().trim();
+    if (!title || !link) return; // skip empty/broken items
     items.push({
-      title: $el.find('title').first().text().trim(),
-      link: $el.find('link').first().text().trim(),
+      title,
+      link,
       description: stripHtml($el.find('description').first().text()),
       createdUtc: parsedDate && !isNaN(parsedDate.getTime()) ? parsedDate.getTime() / 1000 : null,
       city,
@@ -106,21 +110,30 @@ async function searchOneCityCategory(city, category, query, limit) {
 }
 
 // cities: array of Craigslist subdomains, e.g. ["newyork", "sfbay"]
-// categories: array of Craigslist category codes, defaults to the two above
+// categories: array of Craigslist category codes, defaults to the three above
+// Deduplicates by link so the same listing appearing in multiple categories is only returned once.
 async function searchCraigslist(cities, query, { categories = DEFAULT_CATEGORIES, limit = 25 } = {}) {
   const all = [];
+  const seen = new Set();
   for (const city of cities) {
     for (const category of categories) {
       try {
         const results = await searchOneCityCategory(city, category, query, limit);
-        all.push(...results);
+        for (const r of results) {
+          if (seen.has(r.link)) continue;
+          seen.add(r.link);
+          all.push(r);
+          if (all.length >= limit * 2) break; // soft cap so we don't over-fetch
+        }
       } catch (err) {
         // One bad city/category combo shouldn't kill the whole search — skip it and continue.
         console.error(`[Craigslist] ${city}/${category} failed:`, err.message);
       }
     }
   }
-  return all;
+  // Prefer more recent items, then return up to the requested limit
+  all.sort((a, b) => (b.createdUtc || 0) - (a.createdUtc || 0));
+  return all.slice(0, limit);
 }
 
 // ---------------------------------------------------------------------------

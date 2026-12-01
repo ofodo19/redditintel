@@ -59,7 +59,7 @@ function unwrapRedirect(u) {
   return u;
 }
 
-const SOCIAL_HOST = /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com|instagram\.com|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|linkedin\.com)$/i;
+const SOCIAL_HOST = /(^|\.)(facebook\.com|fb\.com|fb\.me|messenger\.com|instagram\.com|x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com|linkedin\.com|threads\.net|bsky\.app)$/i;
 
 function cleanBlankLines(s) {
   return s
@@ -143,21 +143,132 @@ function jsonLdBlocks($) {
   return out;
 }
 
+// Decode a JSON-string fragment that may contain escapes.
+function decodeJsonString(raw) {
+  try { return JSON.parse('"' + raw + '"'); } catch (e) { return null; }
+}
+
+// ---- Facebook deep mining ----
+// Public FB pages (especially mbasic / m.) embed the post body in several shapes:
+//   "message":{"text":"…"}
+//   "story_message":{"text":"…"}
+//   "comet_sections" … "message" … "text"
+//   "content":{"text":"…"}
+//   legacy  "message":"plain text"
+// We take the longest non-trivial candidate.
 function facebookMessageText(html) {
-  // Public posts embed their text as  "message":{"text":"…"}  (sometimes with __typename first).
   const best = { text: '' };
-  const re = /"(?:message|story_message|body)"\s*:\s*\{(?:"__typename"\s*:\s*"[^"]*"\s*,\s*)?"text"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  const consider = (t) => {
+    if (typeof t !== 'string') return;
+    t = t.replace(/\\n/g, '\n').replace(/\s+/g, ' ').trim();
+    if (t.length > best.text.length && t.length >= 20) best.text = t;
+  };
+
+  // Shape A: "key":{"text":"…"}  (message / story_message / body / content / title)
+  const reObj = /"(?:message|story_message|body|content|title|message_text)"\s*:\s*\{[^}]{0,80}?"text"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
   let m;
-  while ((m = re.exec(html))) {
-    try {
-      const t = JSON.parse('"' + m[1] + '"');
-      if (t.length > best.text.length) best.text = t;
-    } catch (e) { /* ignore */ }
+  while ((m = reObj.exec(html))) {
+    const t = decodeJsonString(m[1]);
+    if (t) consider(t);
+  }
+
+  // Shape B: plain "message":"…" (older mobile / mbasic)
+  const rePlain = /"(?:message|story_message|body_text|post_text)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  while ((m = rePlain.exec(html))) {
+    const t = decodeJsonString(m[1]);
+    if (t) consider(t);
+  }
+
+  // Shape C: "text":"…" that sits near a post-like typename (broader sweep, still length-gated)
+  const reTextNear = /"__typename"\s*:\s*"(?:TextWithEntities|Message|Story|Post|Feedback)"[^]{0,400}?"text"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  while ((m = reTextNear.exec(html))) {
+    const t = decodeJsonString(m[1]);
+    if (t) consider(t);
+  }
+
+  // Shape D: og:description is often the full public post on mbasic — handled upstream via meta,
+  // but also grab data-ft / aria descriptions that sometimes carry the body.
+  const reAria = /(?:aria-label|data-ft)=["']([^"']{40,2000})["']/g;
+  while ((m = reAria.exec(html))) {
+    const t = m[1].replace(/\s+/g, ' ').trim();
+    if (t.length > best.text.length && !/log in|sign up|cookie/i.test(t)) consider(t);
+  }
+
+  return best.text;
+}
+
+// ---- LinkedIn deep mining ----
+// LinkedIn public posts embed text in:
+//   "commentary" / "commentaryText" / "text" inside activity / update payloads
+//   "headline" + "articleBody" for pulse/articles
+//   JSON-LD BlogPosting / SocialMediaPosting
+//   <meta name="description">
+function linkedInPostText(html) {
+  const best = { text: '' };
+  const consider = (t) => {
+    if (typeof t !== 'string') return;
+    t = t.replace(/\\n/g, '\n').replace(/\s+/g, ' ').trim();
+    // Skip pure navigation chrome
+    if (/sign in|join now|agree.*terms|linkedin copyright/i.test(t) && t.length < 120) return;
+    if (t.length > best.text.length && t.length >= 30) best.text = t;
+  };
+
+  // "commentary":{"text":"…"}  or  "commentaryText":"…"
+  const reComm = /"(?:commentary|commentaryText|commentary_text|shareCommentary)"\s*:\s*(?:\{\s*"text"\s*:\s*)?"((?:[^"\\]|\\.)*)"/g;
+  let m;
+  while ((m = reComm.exec(html))) {
+    const t = decodeJsonString(m[1]);
+    if (t) consider(t);
+  }
+
+  // Generic long "text":"…" near update/activity types
+  const reText = /"(?:text|message|description|articleBody|headline)"\s*:\s*"((?:[^"\\]|\\.)*)"/g;
+  while ((m = reText.exec(html))) {
+    const t = decodeJsonString(m[1]);
+    if (t && t.length >= 60) consider(t);
+  }
+
+  // data-section / span with dir="ltr" often holds the visible post body on public pages
+  const reLtr = /dir=["']ltr["'][^>]*>([^<]{40,3000})</g;
+  while ((m = reLtr.exec(html))) {
+    consider(m[1]);
+  }
+
+  return best.text;
+}
+
+// ---- Generic social / embedded script JSON sweep ----
+// Walks <script> tags that look like application state and pulls the longest string
+// values under keys that usually mean "post body".
+function embeddedScriptText(html, hostHint) {
+  const best = { text: '' };
+  const interestingKey = /^(?:text|message|body|description|articleBody|content|caption|full_text|story)$/i;
+  const scriptRe = /<script[^>]*>([\s\S]*?)<\/script>/gi;
+  let sm;
+  while ((sm = scriptRe.exec(html))) {
+    const body = sm[1];
+    if (body.length < 80 || body.length > 800000) continue;
+    // Quick reject of pure analytics / webpack
+    if (/webpackJsonp|gtag\(|_gaq|fbq\(/i.test(body.slice(0, 200))) continue;
+
+    // Pull "key":"value" pairs where key looks post-like and value is long
+    const pairRe = /"([a-zA-Z_][a-zA-Z0-9_]*)"\s*:\s*"((?:[^"\\]|\\.){40,})"/g;
+    let pm;
+    while ((pm = pairRe.exec(body))) {
+      if (!interestingKey.test(pm[1])) continue;
+      const t = decodeJsonString(pm[2]);
+      if (typeof t === 'string' && t.length > best.text.length) {
+        // Host-specific noise filters
+        if (hostHint === 'linkedin' && /sign in to linkedin|join linkedin/i.test(t)) continue;
+        if (hostHint === 'facebook' && /log into facebook|create new account/i.test(t)) continue;
+        best.text = t;
+      }
+    }
   }
   return best.text;
 }
 
-const WALL_RE = /(log\s?in|sign\s?in|create new account|join facebook|sign up|see more on facebook|you must log in|enable javascript|verify you are human|access denied|captcha|just a moment|unusual traffic)/i;
+const WALL_RE = /(log\s?in|sign\s?in|create new account|join facebook|sign up|see more on facebook|you must log in|enable javascript|verify you are human|access denied|captcha|just a moment|unusual traffic|join linkedin|sign in to linkedin|agree to the terms)/i;
 
 function looksWalled(text, title) {
   const t = String(text || '');
@@ -192,25 +303,36 @@ function fromHtml(html, baseUrl) {
     if (!date && (b.datePublished || b.dateCreated)) date = b.datePublished || b.dateCreated;
   });
 
-  const fbText = /facebook\.com|fb\.com/.test(host) ? facebookMessageText(html) : '';
+  const isFb = /facebook\.com|fb\.com|fb\.me/.test(host);
+  const isLi = /linkedin\.com/.test(host);
+  const fbText = isFb ? facebookMessageText(html) : '';
+  const liText = isLi ? linkedInPostText(html) : '';
+  const embedText = (isFb || isLi || social)
+    ? embeddedScriptText(html, isFb ? 'facebook' : isLi ? 'linkedin' : 'social')
+    : '';
 
   // Whole-document pass: everything but the obvious page chrome.
+  // Keep a copy of the raw HTML for the miners above before we strip scripts.
   $('script,style,noscript,svg,iframe,form,nav,footer,aside,template,[role=navigation],[role=banner],[role=contentinfo],[aria-hidden=true]').remove();
   $('body > header').remove();
   const containers = ['article', '[role=main]', 'main', '#content', '.post-content', '.entry-content',
-    '.article-body', '.article__body', '.story-body', '.post-body', '#main'];
+    '.article-body', '.article__body', '.story-body', '.post-body', '#main',
+    // LinkedIn / Facebook public containers that sometimes survive
+    '.feed-shared-update-v2', '.update-components-text', '.userContent', '[data-ad-preview="message"]'];
   let scope = null, bodyText = '';
   for (const sel of containers) {
     const el = $(sel).first();
     if (!el.length) continue;
     const t = elementToText($, el);
-    if (t.length >= 200) { scope = el; bodyText = t; break; }
+    if (t.length >= 120) { scope = el; bodyText = t; break; }
   }
   if (!scope) { scope = $('body').first(); bodyText = elementToText($, scope); }
 
   // Pick the best source for the post text.
   const cands = [];
   if (fbText) cands.push({ source: 'facebook-json', text: fbText });
+  if (liText) cands.push({ source: 'linkedin-json', text: liText });
+  if (embedText && embedText.length > 60) cands.push({ source: 'embedded-script', text: embedText });
   if (ldText && ldText.length > 80) cands.push({ source: 'json-ld', text: ldText });
   if (ogDesc && ogDesc.length > 60) cands.push({ source: 'og', text: ogDesc });
   cands.push({ source: social ? 'page' : 'body', text: bodyText });
@@ -218,7 +340,13 @@ function fromHtml(html, baseUrl) {
   let pick = cands[0];
   if (social) {
     // For social sites the body is mostly chrome — trust embedded data first, body last.
-    pick = cands.find(c => c.source !== 'page' && !looksWalled(c.text, ogTitle)) || cands[cands.length - 1];
+    // Prefer the longest non-walled candidate among the structured sources.
+    const structured = cands.filter(c => c.source !== 'page' && !looksWalled(c.text, ogTitle));
+    if (structured.length) {
+      pick = structured.sort((a, b) => b.text.length - a.text.length)[0];
+    } else {
+      pick = cands[cands.length - 1];
+    }
   } else {
     // For normal pages the real article body wins unless it is clearly thinner than the metadata.
     const rich = cands.slice().sort((a, b) => b.text.length - a.text.length)[0];

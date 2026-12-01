@@ -29,13 +29,38 @@ const PLATFORMS = {
     mode: 'launcher+search',
     searchDomain: 'facebook.com',
   },
+  bluesky: {
+    name: 'Bluesky',
+    mode: 'search+fetch',   // public AppView API — real posts, no key required
+    searchDomain: 'bsky.app',
+  },
+  instagram: {
+    name: 'Instagram',
+    mode: 'launcher+search', // light public viewers first, then Serper discovery
+    searchDomain: 'instagram.com',
+  },
+  threads: {
+    name: 'Threads',
+    mode: 'launcher+search', // light public search first, then Serper discovery
+    searchDomain: 'threads.net',
+  },
 };
 
 const COUNTRIES = {
-  us: { name: 'United States', flag: '🇺🇸', craigslistCities: ['newyork', 'losangeles', 'chicago', 'austin'], gl: 'us' },
+  us: {
+    name: 'United States',
+    flag: '🇺🇸',
+    // Broader coverage of major metros where research / survey / focus-group ads commonly appear
+    craigslistCities: [
+      'newyork', 'losangeles', 'chicago', 'sfbay', 'seattle', 'boston',
+      'austin', 'denver', 'atlanta', 'dallas', 'houston', 'phoenix',
+      'portland', 'miami', 'minneapolis', 'sandiego', 'philadelphia',
+    ],
+    gl: 'us',
+  },
   uk: { name: 'United Kingdom', flag: '🇬🇧', craigslistCities: ['london'], gl: 'uk' },
-  ca: { name: 'Canada', flag: '🇨🇦', craigslistCities: ['toronto', 'vancouver'], gl: 'ca' },
-  au: { name: 'Australia', flag: '🇦🇺', craigslistCities: ['sydney', 'melbourne'], gl: 'au' },
+  ca: { name: 'Canada', flag: '🇨🇦', craigslistCities: ['toronto', 'vancouver', 'montreal', 'calgary'], gl: 'ca' },
+  au: { name: 'Australia', flag: '🇦🇺', craigslistCities: ['sydney', 'melbourne', 'brisbane', 'perth'], gl: 'au' },
 };
 
 // Monthly soft-budget targets for providers that burn paid/limited requests.

@@ -10,6 +10,10 @@ const { parseFilters } = require('./queryParser');
 const craigslistScrape = require('./providers/craigslist-scrape');
 const serper = require('./providers/serper-multi');
 const fetchChain = require('./providers/fetchChain');
+const xLight = require('./providers/x-light');
+const blueskyLight = require('./providers/bluesky-light');
+const instagramLight = require('./providers/instagram-light');
+const threadsLight = require('./providers/threads-light');
 const quota = require('./quota');
 const extract = require('./extract');
 
@@ -181,6 +185,8 @@ function buildLauncherUrl(platformId, searchString, country) {
     case 'x': return `https://twitter.com/search?q=${q}&src=typed_query&f=live`;
     case 'linkedin': return `https://www.linkedin.com/search/results/content/?keywords=${q}`;
     case 'facebook': return `https://www.facebook.com/search/posts/?q=${q}`;
+    case 'instagram': return `https://www.instagram.com/explore/search/keyword/?q=${q}`;
+    case 'threads': return `https://www.threads.net/search?q=${q}&serp_type=default`;
     case 'craigslist': {
       const city = (country && country.craigslistCities && country.craigslistCities[0]) || 'newyork';
       return `https://${city}.craigslist.org/search/gigs?query=${q}`;
@@ -229,17 +235,116 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
     }
 
     if (plat.mode === 'search+fetch') {
-      // craigslist: real RSS-based search first (see craigslist-scrape.js), falls back to
-      // Serper discovery only if that fails. Full posting content still only fetched on /expand.
-      const { results, errors: errs } = await getCraigslistResults(parsed, searchString, countryList, timeRange, notes);
-      allResults.push(...results);
-      errors.push(...errs);
-      countryList.forEach(cKey => {
-        launcherLinks[`craigslist_${cKey}`] = buildLauncherUrl('craigslist', searchString, COUNTRIES[cKey]);
-      });
+      if (platformId === 'craigslist') {
+        // Real RSS-based search first; falls back to Serper if that fails.
+        const { results, errors: errs } = await getCraigslistResults(parsed, searchString, countryList, timeRange, notes);
+        allResults.push(...results);
+        errors.push(...errs);
+        countryList.forEach(cKey => {
+          launcherLinks[`craigslist_${cKey}`] = buildLauncherUrl('craigslist', searchString, COUNTRIES[cKey]);
+        });
+      } else if (platformId === 'bluesky') {
+        try {
+          const raw = await blueskyLight.searchBluesky(searchString, { limit: 15 });
+          const kept = raw
+            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
+            .map((r, i) => ({
+              id: `bluesky_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+              platform: 'bluesky',
+              country: null,
+              title: r.title,
+              snippet: r.snippet,
+              source: 'bsky.app',
+              url: r.url,
+              minsAgo: r.minsAgo,
+              real: true,
+              discovery: false,
+            }));
+          allResults.push(...kept);
+          notes.push(`Bluesky: public API returned ${raw.length}, ${kept.length} kept`);
+        } catch (e) {
+          errors.push(`Bluesky: ${e.message}`);
+        }
+      }
     }
 
     if (plat.mode === 'launcher+search') {
+      // Light public scrapers first (real posts when available), then Serper discovery.
+      if (platformId === 'x') {
+        try {
+          const light = await xLight.searchXLight(searchString, { limit: 12 });
+          const kept = light
+            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
+            .map((r, i) => ({
+              id: `x_light_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+              platform: 'x',
+              country: null,
+              title: r.title,
+              snippet: r.snippet,
+              source: 'x.com',
+              url: r.url,
+              minsAgo: r.minsAgo,
+              real: true,
+              discovery: false,
+            }));
+          allResults.push(...kept);
+          notes.push(`X light scrape: ${light.length} raw, ${kept.length} kept`);
+        } catch (e) {
+          notes.push(`X light scrape failed: ${e.message}`);
+        }
+      }
+
+      if (platformId === 'instagram') {
+        try {
+          const light = await instagramLight.searchInstagramLight(searchString, { limit: 12 });
+          const kept = light
+            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+            .map((r, i) => ({
+              id: `ig_light_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+              platform: 'instagram',
+              country: null,
+              title: r.title,
+              snippet: r.snippet,
+              source: 'instagram.com',
+              url: r.url,
+              minsAgo: r.minsAgo,
+              real: true,
+              discovery: false,
+            }));
+          allResults.push(...kept);
+          notes.push(`Instagram light: ${light.length} raw, ${kept.length} kept`);
+        } catch (e) {
+          notes.push(`Instagram light failed: ${e.message}`);
+        }
+      }
+
+      if (platformId === 'threads') {
+        try {
+          const light = await threadsLight.searchThreadsLight(searchString, { limit: 12 });
+          const kept = light
+            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
+            .map((r, i) => ({
+              id: `threads_light_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+              platform: 'threads',
+              country: null,
+              title: r.title,
+              snippet: r.snippet,
+              source: 'threads.net',
+              url: r.url,
+              minsAgo: r.minsAgo,
+              real: true,
+              discovery: false,
+            }));
+          allResults.push(...kept);
+          notes.push(`Threads light: ${light.length} raw, ${kept.length} kept`);
+        } catch (e) {
+          notes.push(`Threads light failed: ${e.message}`);
+        }
+      }
+
       const disc = await getLauncherDiscovery(platformId, parsed, searchString, countryList, timeRange, notes);
       if (Array.isArray(disc)) allResults.push(...disc);
       else if (disc && disc.error) errors.push(disc.error);

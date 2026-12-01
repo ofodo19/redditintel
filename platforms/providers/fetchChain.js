@@ -5,9 +5,10 @@
 // Every result goes through ../extract.js so the caller always gets the same shape:
 //   { provider, title, author, date, siteName, text, links, emails, walled, source, sourceUrl, ... }
 //
-// For Facebook and X we additionally try alternate URLs of the same post (m./mbasic. for
-// Facebook, fxtwitter for X) because those serve plain HTML with the full post text embedded,
-// where the normal page is a JavaScript shell or a login wall.
+// For Facebook, X and LinkedIn we try multiple alternate URLs of the same post (m./mbasic./
+// free./touch for Facebook, fxtwitter/vxtwitter/fixupx for X, public LinkedIn variants) because
+// those often serve plain HTML with the full post text, while the normal page is a JS shell
+// or a login wall.
 const firecrawl = require('./firecrawl-multi');
 const scrapedo = require('./scrapedo-multi');
 const scraperapi = require('./scraperapi-multi');
@@ -16,36 +17,113 @@ const brightdata = require('./brightdata');
 const axios = require('axios');
 const extract = require('../extract');
 
-const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
-const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36';
+const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
+const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36';
 
 function urlVariants(url) {
-  const out = [{ url, direct: false }];
+  const out = [];
   let p;
-  try { p = new URL(url); } catch (e) { return out; }
-  const host = p.hostname.replace(/^www\./, '');
-  if (host === 'facebook.com' || host === 'm.facebook.com' || host === 'web.facebook.com' || host === 'mbasic.facebook.com') {
-    const m = new URL(url); m.hostname = 'm.facebook.com';
-    const b = new URL(url); b.hostname = 'mbasic.facebook.com';
-    if (host !== 'm.facebook.com') out.push({ url: m.toString(), direct: false });
-    if (host !== 'mbasic.facebook.com') out.push({ url: b.toString(), direct: false });
+  try { p = new URL(url); } catch (e) { return [{ url, direct: false, mobile: false }]; }
+  const host = p.hostname.replace(/^www\./, '').toLowerCase();
+  const path = p.pathname + p.search;
+
+  // ----- X / Twitter -----
+  if (host === 'x.com' || host === 'twitter.com' || host === 'mobile.twitter.com' || host === 'mobile.x.com') {
+    if (/\/status\/\d+/.test(p.pathname)) {
+      // Free mirrors first (no credits)
+      const mirrors = ['fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 'twittpr.com'];
+      for (const m of mirrors) {
+        const u = new URL(url);
+        u.hostname = m;
+        out.push({ url: u.toString(), direct: true, mobile: false });
+      }
+    }
+    out.push({ url, direct: false, mobile: true });
+    out.push({ url, direct: false, mobile: false });
+    return out;
   }
-  if ((host === 'x.com' || host === 'twitter.com' || host === 'mobile.twitter.com') && /\/status\/\d+/.test(p.pathname)) {
-    const fx = new URL(url); fx.hostname = 'fxtwitter.com';
-    out.unshift({ url: fx.toString(), direct: true }); // cheap, no credits, usually has the full text
+
+  // ----- Facebook -----
+  if (
+    host === 'facebook.com' || host === 'm.facebook.com' || host === 'web.facebook.com' ||
+    host === 'mbasic.facebook.com' || host === 'free.facebook.com' || host === 'touch.facebook.com' ||
+    host === 'fb.com' || host === 'fb.me'
+  ) {
+    // Prefer mobile / basic HTML versions — they still embed the post text
+    const variants = [
+      { h: 'mbasic.facebook.com', mobile: true },
+      { h: 'm.facebook.com', mobile: true },
+      { h: 'free.facebook.com', mobile: true },
+      { h: 'touch.facebook.com', mobile: true },
+      { h: 'web.facebook.com', mobile: false },
+      { h: 'www.facebook.com', mobile: false },
+    ];
+    const seen = new Set();
+    for (const v of variants) {
+      const u = new URL(url);
+      u.hostname = v.h;
+      // Normalise story.php / posts / photos paths a bit
+      const key = u.hostname + u.pathname;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ url: u.toString(), direct: false, mobile: v.mobile });
+    }
+    // Also try the original as last resort
+    if (!seen.has(host + p.pathname)) {
+      out.push({ url, direct: false, mobile: false });
+    }
+    return out;
   }
+
+  // ----- LinkedIn -----
+  if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
+    const u1 = new URL(url);
+    u1.hostname = 'www.linkedin.com';
+    out.push({ url: u1.toString(), direct: false, mobile: false });
+
+    if (/\/feed\/update\//.test(path) || /\/posts\//.test(path) || /\/pulse\//.test(path)) {
+      const u2 = new URL(url);
+      u2.hostname = 'www.linkedin.com';
+      out.push({ url: u2.toString(), direct: false, mobile: true });
+    }
+
+    const um = new URL(url);
+    um.hostname = 'www.linkedin.com';
+    out.push({ url: um.toString(), direct: false, mobile: true });
+
+    out.push({ url, direct: false, mobile: false });
+    return out;
+  }
+
+  // ----- Instagram -----
+  if (host === 'instagram.com' || host === 'www.instagram.com') {
+    // Public post / reel pages expose caption via og + embedded JSON on a good day
+    out.push({ url, direct: false, mobile: true });
+    out.push({ url, direct: false, mobile: false });
+    try {
+      const dd = new URL(url);
+      dd.hostname = 'ddinstagram.com';
+      out.unshift({ url: dd.toString(), direct: true, mobile: false });
+    } catch (_) {}
+    return out;
+  }
+
+  // Default: original only
+  out.push({ url, direct: false, mobile: false });
   return out;
 }
 
 function simpleHttp(url, mobile) {
   return axios.get(url, {
-    timeout: 12000,
+    timeout: 14000,
     headers: {
       'User-Agent': mobile ? MOBILE_UA : UA,
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'en-US,en;q=0.9',
+      'Cache-Control': 'no-cache',
+      'Pragma': 'no-cache',
     },
-    maxRedirects: 5,
+    maxRedirects: 6,
     responseType: 'text',
     validateStatus: s => s < 500,
   }).then(r => {
@@ -56,13 +134,16 @@ function simpleHttp(url, mobile) {
 
 function providerList(countryCode) {
   return [
-    { name: 'firecrawl', run: async (u) => { const r = await firecrawl.fetchClean(u, { countryCode }); return { kind: 'md', content: r.markdown, title: r.title, fromCache: r.fromCache }; } },
+    { name: 'firecrawl', run: async (u) => {
+      const r = await firecrawl.fetchClean(u, { countryCode });
+      return { kind: 'md', content: r.markdown, title: r.title, fromCache: r.fromCache };
+    }},
     { name: 'scrapedo', run: async (u) => ({ kind: 'html', content: (await scrapedo.fetchRaw(u, { countryCode })).html }) },
     { name: 'scraperapi', run: async (u) => ({ kind: 'html', content: (await scraperapi.fetchRaw(u, { countryCode })).html }) },
     { name: 'scrapingbot', run: async (u) => ({ kind: 'html', content: (await scrapingbot.fetchRaw(u, { countryCode })).html }) },
     { name: 'brightdata', run: async (u) => ({ kind: 'html', content: (await brightdata.fetchViaUnlocker(u, { countryCode })).html }) },
-    // plain HTTP last: works for lots of public sites, no credits used
-    { name: 'simple-http', run: (u) => simpleHttp(u, false) },
+    // plain HTTP last: works for lots of public sites + free mirrors, no credits used
+    { name: 'simple-http', run: (u, mobile) => simpleHttp(u, !!mobile) },
   ];
 }
 
@@ -72,7 +153,8 @@ async function fetchPage(url, countryCode) {
   const attempts = [];
   const variants = urlVariants(url);
   const social = extract.SOCIAL_HOST.test((() => { try { return new URL(url).hostname; } catch (e) { return ''; } })());
-  const maxAttempts = social ? 8 : 6;
+  // Be more vigorous on social sites
+  const maxAttempts = social ? 12 : 7;
   let best = null;
   let tried = 0;
 
@@ -94,18 +176,23 @@ async function fetchPage(url, countryCode) {
     if (v.direct) {
       try {
         tried++;
-        const got = await simpleHttp(v.url, false);
+        const got = await simpleHttp(v.url, !!v.mobile);
         if (consider('direct-mirror', v.url, got)) break outer;
-      } catch (e) { attempts.push(`direct-mirror(${new URL(v.url).hostname}): ${e.message}`); }
+      } catch (e) {
+        attempts.push(`direct-mirror(${(() => { try { return new URL(v.url).hostname; } catch (_) { return '?'; } })()}): ${e.message}`);
+      }
       continue;
     }
+
     for (const p of providerList(countryCode)) {
       if (tried >= maxAttempts) break outer;
       try {
-        const got = await p.run(v.url);
+        const got = p.name === 'simple-http'
+          ? await p.run(v.url, v.mobile)
+          : await p.run(v.url);
         tried++;
         if (consider(p.name, v.url, got)) break outer;
-        attempts.push(`${p.name}(${new URL(v.url).hostname}): returned a login wall or too little text`);
+        attempts.push(`${p.name}(${(() => { try { return new URL(v.url).hostname; } catch (_) { return '?'; } })()}): login wall or too little text`);
       } catch (e) {
         // an unconfigured/exhausted provider isn't a real attempt — don't burn the budget on it
         if (!/not configured|disabled by default|budget exhausted|No .* keys/i.test(e.message)) tried++;
