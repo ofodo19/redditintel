@@ -3,6 +3,7 @@
 //  1. Public viewer frontends (imginn / picuki style) for hashtag or keyword pages
 //  2. Parse post links + captions from whatever HTML they return
 //  3. Fall back to empty (caller can still use Serper site:instagram.com)
+//  4. If SCRAPE_DO_API_KEY is set, proxy the viewer pages when direct fails
 
 const cheerio = require('cheerio');
 
@@ -29,7 +30,16 @@ const VIEWERS = [
   },
 ];
 
-async function fetchText(url) {
+async function fetchText(url, { viaProxy = false } = {}) {
+  if (viaProxy) {
+    const scrapedo = require('./scrapedo-multi');
+    const { html } = await scrapedo.fetchRaw(url, { render: true });
+    if (/just a moment|cf-browser-verification|attention required|prove you.?re human/i.test(html.slice(0, 3000))) {
+      throw new Error('challenge page (proxied)');
+    }
+    return html;
+  }
+
   const res = await fetch(url, {
     headers: {
       'User-Agent': USER_AGENT,
@@ -131,6 +141,7 @@ async function searchInstagramLight(query, { limit = 15 } = {}) {
   const tag = q.replace(/^#/, '').split(/\s+/)[0].replace(/[^A-Za-z0-9_]/g, '');
   const isLikelyTag = !q.includes(' ') && tag.length >= 2;
 
+  // 1) Direct
   for (const viewer of VIEWERS) {
     const urls = [];
     if (isLikelyTag && viewer.hashtag) urls.push(viewer.hashtag(tag));
@@ -146,6 +157,28 @@ async function searchInstagramLight(query, { limit = 15 } = {}) {
         }
       } catch (e) {
         console.error(`[instagram-light] ${viewer.name} ${url}:`, e.message);
+      }
+    }
+  }
+
+  // 2) If empty and Scrape.do is configured, try proxying the first viewer URLs
+  const hasKeys = !!(process.env.SCRAPE_DO_API_KEY || process.env.SCRAPE_DO_API_KEY_1 || process.env.SCRAPERAPI_API_KEY);
+  if (hasKeys) {
+    for (const viewer of VIEWERS.slice(0, 2)) {
+      const urls = [];
+      if (isLikelyTag && viewer.hashtag) urls.push(viewer.hashtag(tag));
+      if (viewer.search) urls.push(viewer.search(q));
+      for (const url of urls) {
+        try {
+          const html = await fetchText(url, { viaProxy: true });
+          const items = parseViewerHtml(html, limit);
+          if (items.length > 0) {
+            console.log(`[instagram-light] got results via Scrape.do on ${viewer.name}`);
+            return items.slice(0, limit);
+          }
+        } catch (e) {
+          console.error(`[instagram-light] proxied ${viewer.name}:`, e.message);
+        }
       }
     }
   }
