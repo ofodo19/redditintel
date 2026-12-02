@@ -1,6 +1,7 @@
 // Light Threads search — tries the public logged-out search surface and the
 // guest GraphQL endpoint Meta still exposes for public content. No login,
 // no API keys. Results are best-effort (top public posts Threads shows guests).
+// When SCRAPE_DO_API_KEY is present we also try a proxied search page.
 
 const cheerio = require('cheerio');
 
@@ -8,7 +9,13 @@ const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36
 const TIMEOUT_MS = 12000;
 const IG_APP_ID = '238260118697367'; // long-lived Threads/IG web app id
 
-async function fetchText(url, extraHeaders = {}) {
+async function fetchText(url, extraHeaders = {}, { viaProxy = false } = {}) {
+  if (viaProxy) {
+    const scrapedo = require('./scrapedo-multi');
+    const { html } = await scrapedo.fetchRaw(url, { render: true });
+    return html;
+  }
+
   const res = await fetch(url, {
     headers: {
       'User-Agent': USER_AGENT,
@@ -125,9 +132,9 @@ async function tryGraphqlSearch(query, limit) {
 /**
  * Scrape the public search HTML for embedded result JSON.
  */
-async function trySearchPage(query, limit) {
+async function trySearchPage(query, limit, { viaProxy = false } = {}) {
   const url = `https://www.threads.net/search?q=${encodeURIComponent(query)}&serp_type=default`;
-  const html = await fetchText(url, { 'X-IG-App-ID': IG_APP_ID });
+  const html = await fetchText(url, { 'X-IG-App-ID': IG_APP_ID }, { viaProxy });
   // Prefer script JSON blobs
   const $ = cheerio.load(html);
   let blob = html;
@@ -158,6 +165,20 @@ async function searchThreadsLight(query, { limit = 15 } = {}) {
     if (fromGql.length) return fromGql.slice(0, limit);
   } catch (e) {
     console.error('[threads-light] graphql:', e.message);
+  }
+
+  // 3) Proxied search page if Scrape.do is available
+  const hasKeys = !!(process.env.SCRAPE_DO_API_KEY || process.env.SCRAPE_DO_API_KEY_1 || process.env.SCRAPERAPI_API_KEY);
+  if (hasKeys) {
+    try {
+      const fromProxy = await trySearchPage(q, limit, { viaProxy: true });
+      if (fromProxy.length) {
+        console.log('[threads-light] got results via Scrape.do proxy');
+        return fromProxy.slice(0, limit);
+      }
+    } catch (e) {
+      console.error('[threads-light] proxied search page:', e.message);
+    }
   }
 
   return [];
