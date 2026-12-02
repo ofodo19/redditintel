@@ -1,4 +1,5 @@
 // Light X / Twitter discovery — tries public Nitter/Teapawt frontends before Serper.
+// Scrape.do on Nitter skipped: dashboard showed 502 for those hosts.
 const cheerio = require('cheerio');
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -24,16 +25,7 @@ const PUBLIC_INSTANCES = [
   'https://nitter.kareem.one',
 ];
 
-async function fetchText(url, { viaProxy = false } = {}) {
-  if (viaProxy) {
-    const scrapedo = require('./scrapedo-multi');
-    const { html } = await scrapedo.fetchRaw(url, { render: false });
-    if (/anubis|prove you.?re human|just a moment|checking your browser|dogwaf|are you a robot/i.test(html.slice(0, 4000))) {
-      throw new Error('bot challenge page (proxied)');
-    }
-    return html;
-  }
-
+async function fetchText(url) {
   const res = await fetch(url, {
     headers: {
       'User-Agent': USER_AGENT,
@@ -133,7 +125,7 @@ async function searchXLight(query, { limit = 18 } = {}) {
   const seen = new Set();
   const instances = PUBLIC_INSTANCES.slice();
 
-  // Cap at 5 direct attempts to fail fast when all mirrors are down
+  // Cap at 5 direct attempts — fail fast when mirrors are down
   for (const base of instances.slice(0, 5)) {
     if (results.length >= limit) break;
     try {
@@ -146,27 +138,7 @@ async function searchXLight(query, { limit = 18 } = {}) {
     }
   }
 
-  // One proxied attempt only
-  if (results.length === 0) {
-    try {
-      const hasKeys = !!(process.env.SCRAPE_DO_API_KEY || process.env.SCRAPE_DO_API_KEY_1 || process.env.SCRAPERAPI_API_KEY);
-      if (hasKeys) {
-        for (const base of instances.slice(0, 1)) {
-          try {
-            const searchUrl = `${base.replace(/\/$/, '')}/search?f=tweets&q=${encodeURIComponent(q)}`;
-            const html = await fetchText(searchUrl, { viaProxy: true });
-            parseResultsFromHtml(html, base, limit, seen, results);
-            if (results.length > 0) {
-              console.log(`[x-light] got results via Scrape.do proxy on ${base}`);
-              break;
-            }
-          } catch (err) {
-            console.error(`[x-light] proxied ${base} failed:`, err.message);
-          }
-        }
-      }
-    } catch (_) {}
-  }
+  // Skip Scrape.do on Nitter — dashboard showed 502 for xitter/nitter
 
   return results.slice(0, limit);
 }
