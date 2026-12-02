@@ -45,37 +45,52 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
     throw new Error(`Scrape.do monthly budget exhausted (${q1.used}/${q1.budget}). You have ${scrapeDoRotator.getAllKeys().length} key(s) loaded.`);
   }
 
+  // Try the requested render mode first; if it 502s/404s, retry once with the opposite
+  // (many sites block or time out with JS rendering, others need it).
+  const renderModes = render ? [true, false] : [false, true];
   let lastError;
-  for (let attempt = 0; attempt < scrapeDoRotator.getAllKeys().length; attempt++) {
-    const token = scrapeDoRotator.getNext();
-    if (!token) throw new Error('No Scrape.do API keys available');
 
-    try {
-      const params = new URLSearchParams({ token, url, render: render ? 'true' : 'false' });
-      if (countryCode) params.set('geoCode', countryCode.toLowerCase());
-      if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
+  for (const useRender of renderModes) {
+    for (let attempt = 0; attempt < scrapeDoRotator.getAllKeys().length; attempt++) {
+      const token = scrapeDoRotator.getNext();
+      if (!token) throw new Error('No Scrape.do API keys available');
 
-      const res = await fetch(`https://api.scrape.do/?${params.toString()}`);
+      try {
+        const params = new URLSearchParams({ token, url, render: useRender ? 'true' : 'false' });
+        if (countryCode) params.set('geoCode', countryCode.toLowerCase());
+        if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
-      // Rate limited or out of credits on this key — mark it and try the next one
-      if (res.status === 429 || res.status === 401) {
-        scrapeDoRotator.markFailed(token);
-        console.log(`[Scrape.do] Key ${token.substring(0, 8)}... failed (${res.status}), trying next key...`);
-        lastError = new Error(`Scrape.do request failed: ${res.status}`);
-        continue;
+        const res = await fetch(`https://api.scrape.do/?${params.toString()}`, {
+          signal: AbortSignal.timeout(45000),
+        });
+
+        // Rate limited or out of credits on this key — mark it and try the next one
+        if (res.status === 429 || res.status === 401) {
+          scrapeDoRotator.markFailed(token);
+          console.log(`[Scrape.do] Key ${token.substring(0, 8)}... failed (${res.status}), trying next key...`);
+          lastError = new Error(`Scrape.do request failed: ${res.status}`);
+          continue;
+        }
+
+        // 502/504 often means the upstream timed out under render=true — try other mode
+        if (res.status === 502 || res.status === 504 || res.status === 404) {
+          lastError = new Error(`Scrape.do request failed: ${res.status}`);
+          console.error(`[Scrape.do] ${res.status} for ${url.slice(0, 80)}… (render=${useRender})`);
+          break; // break inner key loop, try next render mode
+        }
+
+        if (!res.ok) {
+          lastError = new Error(`Scrape.do request failed: ${res.status}`);
+          throw lastError;
+        }
+
+        quota.increment('scrapedo', 1);
+        const html = await res.text();
+        return { html, sourceUrl: url };
+      } catch (error) {
+        lastError = error;
+        console.error(`[Scrape.do] Error with key ${token.substring(0, 8)}...:`, error.message);
       }
-
-      if (!res.ok) {
-        lastError = new Error(`Scrape.do request failed: ${res.status}`);
-        throw lastError;
-      }
-
-      quota.increment('scrapedo', 1);
-      const html = await res.text();
-      return { html, sourceUrl: url };
-    } catch (error) {
-      lastError = error;
-      console.error(`[Scrape.do] Error with key ${token.substring(0, 8)}...:`, error.message);
     }
   }
 
