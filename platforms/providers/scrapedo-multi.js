@@ -1,28 +1,19 @@
-// Scrape.do — generic fetcher fallback with Multi-Key Rotation (handles proxies + optional JS
-// rendering + geo-targeting). Same rotation pattern as serper-multi.js / firecrawl-multi.js —
-// supports up to 10 keys via SCRAPE_DO_API_KEY_1 through SCRAPE_DO_API_KEY_10 (or a single
-// SCRAPE_DO_API_KEY). Distinct service from ScraperAPI.com — different endpoint/auth format.
-//
-// Quota bucket changed from 'scraperapi' to 'scrapedo' (see config.js PROVIDER_BUDGETS).
+// Scrape.do — multi-key rotation. Short timeouts to avoid search hangs.
 const KeyRotator = require('./keyRotator');
 const quota = require('../quota');
 
 function initScrapeDoKeys() {
   const keys = [];
-
   const singleKey = process.env.SCRAPE_DO_API_KEY || process.env.SCRAPERAPI_API_KEY;
   if (singleKey) keys.push(singleKey);
-
   for (let i = 1; i <= 10; i++) {
     const key = process.env[`SCRAPE_DO_API_KEY_${i}`];
     if (key) keys.push(key);
   }
-
   if (keys.length === 0) {
-    console.warn('⚠️ Scrape.do: No API keys configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, SCRAPE_DO_API_KEY_2, etc.)');
+    console.warn('⚠️ Scrape.do: No API keys configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, ...)');
     return null;
   }
-
   console.log(`✓ Scrape.do: Loaded ${keys.length} API key(s)`);
   return new KeyRotator(keys);
 }
@@ -31,7 +22,7 @@ const scrapeDoRotator = initScrapeDoKeys();
 
 async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
   if (!scrapeDoRotator || scrapeDoRotator.getAllKeys().length === 0) {
-    throw new Error('Scrape.do not configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, SCRAPE_DO_API_KEY_2, etc.)');
+    throw new Error('Scrape.do not configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, ...)');
   }
 
   const q1 = quota.check('scrapedo');
@@ -39,9 +30,9 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
     throw new Error(`Scrape.do monthly budget exhausted (${q1.used}/${q1.budget}). You have ${scrapeDoRotator.getAllKeys().length} key(s) loaded.`);
   }
 
-  // Single render mode only (caller chooses). Dual-mode retries made searches hang for minutes.
   let lastError;
-  for (let attempt = 0; attempt < scrapeDoRotator.getAllKeys().length; attempt++) {
+  const maxAttempts = Math.min(2, scrapeDoRotator.getAllKeys().length);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const token = scrapeDoRotator.getNext();
     if (!token) throw new Error('No Scrape.do API keys available');
 
@@ -51,7 +42,7 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
       if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
       const res = await fetch(`https://api.scrape.do/?${params.toString()}`, {
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(8000),
       });
 
       if (res.status === 429 || res.status === 401) {
@@ -81,10 +72,7 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
 
 function getStats() {
   if (!scrapeDoRotator) return { status: 'not configured' };
-  return {
-    provider: 'scrapedo',
-    ...scrapeDoRotator.getStats()
-  };
+  return { provider: 'scrapedo', ...scrapeDoRotator.getStats() };
 }
 
 module.exports = { fetchRaw, getStats };
