@@ -18,19 +18,26 @@
 const KeyRotator = require('./keyRotator');
 const quota = require('../quota');
 
+// Reads keys from every env-var family this project has used for ScraperAPI:
+//   SCRAPERAPI_API_KEY, SCRAPERAPI_API_KEY_1..10   (original names)
+//   PROXY_API_KEY,      PROXY_API_KEY_1..10         (redditintel's proxy.js names)
+// PROXY_API_KEY* is only used here when PROXY_BASE is unset or points at ScraperAPI,
+// so a Scrape.do key stored there is never sent to the wrong service.
 function initScraperApiKeys() {
   const keys = [];
+  const add = (k) => { if (k && !keys.includes(k)) keys.push(k); };
 
-  const singleKey = process.env.SCRAPERAPI_API_KEY;
-  if (singleKey) keys.push(singleKey);
-
-  for (let i = 1; i <= 10; i++) {
-    const key = process.env[`SCRAPERAPI_API_KEY_${i}`];
-    if (key) keys.push(key);
+  for (const prefix of ['SCRAPERAPI_API_KEY', 'PROXY_API_KEY']) {
+    if (prefix === 'PROXY_API_KEY') {
+      const base = process.env.PROXY_BASE || 'https://api.scraperapi.com/';
+      if (!/scraperapi\.com/i.test(base)) continue;
+    }
+    add(process.env[prefix]);
+    for (let i = 1; i <= 10; i++) add(process.env[`${prefix}_${i}`]);
   }
 
   if (keys.length === 0) {
-    console.warn('⚠️ ScraperAPI: No API keys configured (SCRAPERAPI_API_KEY or SCRAPERAPI_API_KEY_1, SCRAPERAPI_API_KEY_2, etc.)');
+    console.warn('⚠️ ScraperAPI: No API keys configured (SCRAPERAPI_API_KEY[_1..10] or PROXY_API_KEY[_1..10])');
     return null;
   }
 
@@ -66,7 +73,9 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
       if (countryCode) params.set('country_code', countryCode.toLowerCase());
       if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
-      const res = await fetch(`https://api.scraperapi.com/?${params.toString()}`);
+      const res = await fetch(`https://api.scraperapi.com/?${params.toString()}`, {
+        signal: AbortSignal.timeout(render ? 45000 : 30000), // ScraperAPI recommends >=60s for hard sites; was no timeout at all
+      });
 
       // Rate limited / out of credits / bad key on this one — mark it and try the next.
       if (res.status === 429 || res.status === 401) {

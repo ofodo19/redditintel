@@ -4,7 +4,7 @@ const quota = require('../quota');
 
 function initScrapeDoKeys() {
   const keys = [];
-  const singleKey = process.env.SCRAPE_DO_API_KEY || process.env.SCRAPERAPI_API_KEY;
+  const singleKey = process.env.SCRAPE_DO_API_KEY; // do NOT fall back to SCRAPERAPI_API_KEY: different service, different key
   if (singleKey) keys.push(singleKey);
   for (let i = 1; i <= 10; i++) {
     const key = process.env[`SCRAPE_DO_API_KEY_${i}`];
@@ -20,7 +20,7 @@ function initScrapeDoKeys() {
 
 const scrapeDoRotator = initScrapeDoKeys();
 
-async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
+async function fetchRaw(url, { render = true, countryCode, extraParams, timeoutMs } = {}) {
   if (!scrapeDoRotator || scrapeDoRotator.getAllKeys().length === 0) {
     throw new Error('Scrape.do not configured (SCRAPE_DO_API_KEY or SCRAPE_DO_API_KEY_1, ...)');
   }
@@ -32,6 +32,7 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
 
   let lastError;
   const maxAttempts = Math.min(2, scrapeDoRotator.getAllKeys().length);
+  const isTimeout = (e) => e && (e.name === 'TimeoutError' || e.name === 'AbortError');
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const token = scrapeDoRotator.getNext();
     if (!token) throw new Error('No Scrape.do API keys available');
@@ -42,7 +43,7 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
       if (extraParams) for (const [k, v] of Object.entries(extraParams)) params.set(k, String(v));
 
       const res = await fetch(`https://api.scrape.do/?${params.toString()}`, {
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(timeoutMs || (render || (extraParams && extraParams.super) ? 30000 : 15000)),
       });
 
       if (res.status === 429 || res.status === 401) {
@@ -64,6 +65,9 @@ async function fetchRaw(url, { render = true, countryCode, extraParams } = {}) {
     } catch (error) {
       lastError = error;
       console.error(`[Scrape.do] Error with key ${token.substring(0, 8)}...:`, error.message);
+      // A timeout is about the target site being slow, not the key: retrying with the other
+      // key just burns another full timeout window. Give up on this URL.
+      if (isTimeout(error)) break;
     }
   }
 

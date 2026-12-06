@@ -23,7 +23,38 @@ let lastRequestAt = 0;
 let queue = Promise.resolve();
 const cache = new Map();
 
+// Craigslist blocks most datacenter IPs (403/429). Once we see that, every other direct request
+// in the same search will fail too, so remember it for a while instead of re-trying all of them.
+const BLOCK_TTL_MS = 10 * 60 * 1000;
+let directBlockedUntil = 0;
+const isDirectBlocked = () => Date.now() < directBlockedUntil;
+
+// Opt-in: how many Scrape.do credits ONE search may spend on RSS pages when direct is blocked.
+// Default 0 (never spend credits on bulk search) -> the search falls back to Serper instead.
+const PROXY_RSS_MAX = parseInt(process.env.CRAIGSLIST_PROXY_RSS_MAX || '0', 10);
+
+function blockedError(msg) {
+  const e = new Error(msg);
+  e.blocked = true;
+  return e;
+}
+
+async function viaProxy(url) {
+  try {
+    const proxied = await scrapedo.fetchRaw(url, { render: false });
+    return proxied.html;
+  } catch (proxyErr) {
+    throw new Error(`Craigslist blocked this request and the Scrape.do fallback also failed: ${proxyErr.message}`);
+  }
+}
+
 async function fetchCraigslistUrl(url, { allowProxy = false } = {}) {
+  // Known-blocked: don't waste 8s on a direct try that will 403 again.
+  if (isDirectBlocked()) {
+    if (!allowProxy) throw blockedError('Craigslist blocked this request (direct blocked recently; proxy not allowed for this call)');
+    return viaProxy(url);
+  }
+
   try {
     const res = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT },
@@ -33,23 +64,13 @@ async function fetchCraigslistUrl(url, { allowProxy = false } = {}) {
     if (res.status !== 403 && res.status !== 429) {
       throw new Error(`Craigslist request failed: ${res.status}`);
     }
-    // 403/429 — Craigslist blocks cloud/datacenter IPs.
+    directBlockedUntil = Date.now() + BLOCK_TTL_MS; // 403/429 — datacenter IP is blocked
   } catch (directErr) {
-    if (!allowProxy) {
-      throw new Error(`Craigslist blocked this request (direct ${directErr.message || 'failed'}; proxy disabled for bulk search)`);
-    }
+    if (!allowProxy) throw directErr.blocked ? directErr : new Error(`Craigslist direct request failed: ${directErr.message || 'failed'}`);
   }
 
-  if (!allowProxy) {
-    throw new Error('Craigslist blocked this request (proxy disabled for bulk search)');
-  }
-
-  try {
-    const proxied = await scrapedo.fetchRaw(url, { render: false });
-    return proxied.html;
-  } catch (proxyErr) {
-    throw new Error(`Craigslist blocked this request and the Scrape.do fallback also failed: ${proxyErr.message}`);
-  }
+  if (!allowProxy) throw blockedError('Craigslist blocked this request (HTTP 403/429 from this server IP)');
+  return viaProxy(url);
 }
 
 function throttledFetch(url, opts = {}) {
@@ -76,9 +97,9 @@ function stripHtml(str) {
 
 const DEFAULT_CATEGORIES = ['etc', 'ggg', 'vnn'];
 
-async function searchOneCityCategory(city, category, query, limit) {
+async function searchOneCityCategory(city, category, query, limit, fetchOpts = {}) {
   const url = `https://${city}.craigslist.org/search/${encodeURIComponent(category)}?query=${encodeURIComponent(query)}&format=rss`;
-  const html = await cachedFetch(url);
+  const html = await cachedFetch(url, fetchOpts);
   const $ = cheerio.load(html, { xmlMode: true });
 
   const items = [];
@@ -109,10 +130,28 @@ async function searchOneCityCategory(city, category, query, limit) {
 async function searchCraigslist(cities, query, { categories = DEFAULT_CATEGORIES, limit = 25 } = {}) {
   const all = [];
   const seen = new Set();
+  let ok = 0;
+  let failed = 0;
+  let lastErr = null;
+  let proxyLeft = PROXY_RSS_MAX;
+
+  outer:
   for (const city of cities) {
     for (const category of categories) {
+      let useProxy = false;
+      if (isDirectBlocked()) {
+        if (proxyLeft <= 0) {
+          // every remaining request would fail the same way
+          failed++;
+          lastErr = blockedError('Craigslist blocked this request (direct blocked recently; skipped)');
+          break outer;
+        }
+        proxyLeft--;
+        useProxy = true;
+      }
       try {
-        const results = await searchOneCityCategory(city, category, query, limit);
+        const results = await searchOneCityCategory(city, category, query, limit, { allowProxy: useProxy });
+        ok++;
         for (const r of results) {
           if (seen.has(r.link)) continue;
           seen.add(r.link);
@@ -120,10 +159,18 @@ async function searchCraigslist(cities, query, { categories = DEFAULT_CATEGORIES
           if (all.length >= limit * 2) break;
         }
       } catch (err) {
+        failed++;
+        lastErr = err;
         console.error(`[Craigslist] ${city}/${category} failed:`, err.message);
+        if (err.blocked && proxyLeft <= 0) break outer; // stop after the first block instead of 78 identical failures
       }
     }
   }
+
+  // Nothing succeeded: throw so routes.js falls back to the Serper (site:craigslist.org) search
+  // instead of reporting a misleading "0 listings".
+  if (ok === 0 && failed > 0) throw lastErr || new Error('Craigslist RSS unavailable');
+
   all.sort((a, b) => (b.createdUtc || 0) - (a.createdUtc || 0));
   return all.slice(0, limit);
 }

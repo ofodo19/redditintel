@@ -23,7 +23,7 @@ const VIEWERS = [
 async function fetchText(url, { viaProxy = false } = {}) {
   if (viaProxy) {
     const scrapedo = require('./scrapedo-multi');
-    const { html } = await scrapedo.fetchRaw(url, { render: false });
+    const { html } = await scrapedo.fetchRaw(url, { render: false, extraParams: { super: 'true' }, timeoutMs: 25000 });
     if (/just a moment|cf-browser-verification|attention required|prove you.?re human/i.test(html.slice(0, 3000))) {
       throw new Error('challenge page (proxied)');
     }
