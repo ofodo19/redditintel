@@ -8,3 +8,4 @@ Copy these files over the same paths in the repo (folder structure is preserved 
 - platforms/providers/craigslist-scrape.js — throws when all RSS requests fail so routes.js falls back to Serper; stops after the first 403/429 and remembers the block for 10 min; optional CRAIGSLIST_PROXY_RSS_MAX env (default 0) caps Scrape.do credits per search.
 
 No new dependencies. No env changes required.
+- platforms/routes.js — /expand called fetchChain.fetch(), which doesn't exist (module exports fetchPage). Now calls fetchChain.fetchPage(url, country). Fixes "Could not load content: fetchChain.fetch is not a function".

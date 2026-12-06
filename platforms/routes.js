@@ -480,7 +480,7 @@ router.post('/expand', async (req, res) => {
         stats: posting.price || posting.location ? { price: posting.price, location: posting.location } : null,
       };
     } else {
-      result = await fetchChain.fetch(url, { country });
+      result = await fetchChain.fetchPage(url, country);
     }
 
     const text = result.text || '';
