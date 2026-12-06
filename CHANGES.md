@@ -18,3 +18,22 @@ No new dependencies. No env changes required.
 - platforms/providers/threads-light.js — threads.net -> threads.com.
 - platforms/providers/breaker.js (NEW) + x/facebook/linkedin/threads/instagram-light.js — a light scraper that returns nothing is skipped for LIGHT_SKIP_MINUTES (default 20; 0 = off) instead of burning seconds/credits on every search. Google discovery still runs.
 - Cost note: an empty Google search can now use up to 2 (platforms) or 5 (University) Serper credits instead of 1.
+
+## Phases 3 + 4: Bluesky upgrade, Mastodon, Lemmy, X pipeline (2026-12-06, round 3)
+No new npm dependencies and no required env vars.
+
+NEW files
+- platforms/providers/social-util.js — shared helpers (JSON fetch with timeout, time parsing, HTML stripping, query-word matching).
+- platforms/providers/mastodon-light.js — searches 5 big instances in parallel (mastodon.social, mastodon.online, mstdn.social, fosstodon.org, hachyderm.io) via public hashtag timelines, filtered locally against your words. Optional env: MASTODON_INSTANCES (comma list), MASTODON_TOKENS ("host=token,host=token") for real full-text search on instances where you have a free account token.
+- platforms/providers/lemmy-light.js — post search on lemmy.world, lemmy.ml, sh.itjust.works, programming.dev, lemmy.ca; handles both /api/v3 and /api/v4. Optional env: LEMMY_INSTANCES.
+- platforms/providers/fxtwitter.js — fills in X posts found by Google: full text, real timestamp, likes/reposts/replies/views, links, quoted tweet. Single-tweet lookups only (FxTwitter cannot search). Backs off 5 min on 403/429; 30-min cache.
+- platforms/providers/social-expand.js — "Open full post" via real APIs for X (FxTwitter), Bluesky (thread + replies + author's recent posts), Mastodon (status + replies), Lemmy (post + top comments). Falls back to the normal fetch chain for anything else.
+
+CHANGED files
+- platforms/providers/bluesky-light.js — paging through results (up to ~3 pages), looser-query fallback when the full query finds nothing, facets (short link text expanded to the real URL; links, #hashtags, link-card embeds returned), engagement counts, author display name, getAuthorFeed(), getPostThread().
+- platforms/providers/x-light.js — Nitter mirror pool: tests mirrors live in parallel batches (first to answer wins), remembers good/bad mirrors, tries known-good first, refreshes the candidate list from a community status tracker (best effort). Replaces the old fixed list of dead mirrors. Optional env: NITTER_INSTANCES, NITTER_STATUS_URL.
+- platforms/routes.js — X flow is now Google -> FxTwitter enrichment -> Nitter only if fewer than X_MIN_RESULTS_BEFORE_NITTER (default 3) posts; Mastodon + Lemmy search branches; Bluesky uses the new fields; expand uses social-expand first; new routes GET /api/platforms/health (self-test of every open-API source; add ?nitter=1 to probe mirrors live) and GET /api/platforms/author?handle=... (Bluesky author feed).
+- platforms/config.js — mastodon and lemmy platforms.
+- index.html — Mastodon + Lemmy toggles (switched on for existing users); the expand request now also sends the result's platform.
+
+After deploying, open  /api/platforms/health?nitter=1  (with your API key as for the other routes) to see which sources answer from your server.

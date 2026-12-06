@@ -34,6 +34,14 @@ const PLATFORMS = {
     mode: 'search+fetch',   // public AppView API — real posts, no key required
     searchDomain: 'bsky.app',
   },
+  mastodon: {
+    name: 'Mastodon',
+    mode: 'search+fetch',   // public hashtag timelines on several instances (+ optional token for full-text)
+  },
+  lemmy: {
+    name: 'Lemmy',
+    mode: 'search+fetch',   // public post search on several instances
+  },
   instagram: {
     name: 'Instagram',
     mode: 'launcher+search', // light public viewers first, then Serper discovery

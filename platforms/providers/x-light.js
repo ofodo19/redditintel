@@ -3,36 +3,87 @@
 const cheerio = require('cheerio');
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
-const TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 6000;
 
-const PUBLIC_INSTANCES = [
-  'https://xitter.cf',
-  'https://nitter.gq',
-  'https://xitter.gq',
-  'https://nitter.cf',
-  'https://teapawt.net',
-  'https://teapaw.org',
-  'https://teapawt.org',
+// Mirrors reported healthy by community trackers (Dec 2026). Order does not matter: the pool
+// below tests them live and remembers which ones actually answered. The old xitter.cf / nitter.gq /
+// teapawt.* family is left out; it returned 503 to this server on every attempt.
+const SEED_INSTANCES = [
   'https://nitter.netbub.com',
-  'https://nitter.r4fo.com',
-  'https://nitter.catsarch.com',
   'https://nitter.mie.foundation',
-  'https://nitter.jaydenha.uk',
-  'https://nitter.tiekoetter.com',
-  'https://nitter.meowing.monster',
+  'https://nitter.mizuki.st',
+  'https://nitter.catsarch.com',
   'https://shitter.thepixora.com',
-  'https://nitter.pp.ua',
+  'https://nitter.privacyredirect.com',
+  'https://x.n0g.xyz',
+  'https://nitter.meowing.monster',
+  'https://nitter.tiekoetter.com',
+  'https://nitter.click',
+  'https://nitter.r4fo.com',
+  'https://nitter.jaydenha.uk',
   'https://nitter.kareem.one',
+  'https://nitter.femboy.delivery',
 ];
+// Optional: NITTER_INSTANCES="https://a.example,https://b.example" is tried first.
+// Optional: NITTER_STATUS_URL = JSON endpoint of a community status tracker listing healthy hosts.
+const STATUS_URLS = [process.env.NITTER_STATUS_URL, 'https://status.d420.net/api/v1/instances'].filter(Boolean);
 
-async function fetchText(url) {
+const GOOD_TTL_MS = 30 * 60 * 1000;   // trust a mirror that worked for this long
+const BAD_TTL_MS = 20 * 60 * 1000;    // skip a mirror that failed for this long
+const DISCOVERY_TTL_MS = 6 * 60 * 60 * 1000;
+const BATCH_SIZE = 6;
+const MAX_BATCHES = 2;
+const health = new Map();             // base -> { ok, at, reason }
+let discovered = { at: 0, hosts: [] };
+
+function normBase(u) {
+  try { const x = new URL(/^https?:/i.test(u) ? u : `https://${u}`); return `${x.protocol}//${x.host}`; } catch (_) { return null; }
+}
+
+// Best-effort: ask a community status tracker which mirrors are healthy. Silent on failure.
+async function discoverInstances() {
+  if (Date.now() - discovered.at < DISCOVERY_TTL_MS) return discovered.hosts;
+  discovered.at = Date.now(); // do not retry on every search even when it fails
+  for (const url of STATUS_URLS) {
+    try {
+      const res = await fetch(url, { headers: { Accept: 'application/json', 'User-Agent': USER_AGENT }, signal: AbortSignal.timeout(5000) });
+      if (!res.ok) continue;
+      const data = await res.json();
+      const list = Array.isArray(data) ? data : (data.hosts || data.instances || []);
+      const hosts = list
+        .filter((h) => h && (h.healthy === undefined || h.healthy === true))
+        .map((h) => normBase(h.url || h.domain || h.host || (typeof h === 'string' ? h : '')))
+        .filter(Boolean);
+      if (hosts.length) { discovered.hosts = hosts; return hosts; }
+    } catch (_) { /* try next */ }
+  }
+  return discovered.hosts;
+}
+
+async function candidateList() {
+  const env = (process.env.NITTER_INSTANCES || '').split(',').map(normBase).filter(Boolean);
+  const dyn = await discoverInstances();
+  const all = [...new Set([...env, ...dyn, ...SEED_INSTANCES.map(normBase)])];
+  const now = Date.now();
+  const score = (b) => {
+    const h = health.get(b);
+    if (!h) return 1;                                   // unknown
+    if (h.ok && now - h.at < GOOD_TTL_MS) return 0;     // recently good: first
+    if (!h.ok && now - h.at < BAD_TTL_MS) return 3;     // recently bad: last
+    return 2;
+  };
+  return all.map((b, i) => ({ b, i })).sort((x, y) => score(x.b) - score(y.b) || x.i - y.i).map((x) => x.b)
+    .filter((b) => score(b) !== 3);
+}
+
+async function fetchText(url, signal) {
   const res = await fetch(url, {
     headers: {
       'User-Agent': USER_AGENT,
       'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       'Accept-Language': 'en-US,en;q=0.9',
     },
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: signal || AbortSignal.timeout(TIMEOUT_MS),
     redirect: 'follow',
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -117,31 +168,54 @@ function parseResultsFromHtml(html, base, limit, seen, results) {
   }
 }
 
+// Tests mirrors in parallel batches; the first one that returns real tweets wins and the rest are
+// cancelled. Every outcome is remembered so later searches start with mirrors that worked.
 async function searchXLight(query, { limit = 18 } = {}) {
   const q = (query || '').trim();
   if (!q) return [];
+  const candidates = (await candidateList()).slice(0, BATCH_SIZE * MAX_BATCHES);
+  if (!candidates.length) return [];
 
-  const results = [];
-  const seen = new Set();
-  const instances = PUBLIC_INSTANCES.slice();
-
-  // Cap at 5 direct attempts — fail fast when mirrors are down
-  for (const base of instances.slice(0, 5)) {
-    if (results.length >= limit) break;
-    try {
-      const searchUrl = `${base.replace(/\/$/, '')}/search?f=tweets&q=${encodeURIComponent(q)}`;
-      const html = await fetchText(searchUrl);
-      parseResultsFromHtml(html, base, limit, seen, results);
-      if (results.length > 0) break;
-    } catch (err) {
-      console.error(`[x-light] ${base} failed:`, err.message);
+  for (let start = 0; start < candidates.length; start += BATCH_SIZE) {
+    const batch = candidates.slice(start, start + BATCH_SIZE);
+    const master = new AbortController();
+    const winner = await new Promise((resolve) => {
+      let pending = batch.length;
+      batch.forEach(async (base) => {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
+        master.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+        try {
+          const html = await fetchText(`${base}/search?f=tweets&q=${encodeURIComponent(q)}`, ctrl.signal);
+          const results = [];
+          parseResultsFromHtml(html, base, limit, new Set(), results);
+          if (results.length) {
+            health.set(base, { ok: true, at: Date.now(), reason: `${results.length} tweets` });
+            resolve({ base, results });
+          } else {
+            health.set(base, { ok: false, at: Date.now(), reason: 'no tweets in page' });
+          }
+        } catch (err) {
+          if (!master.signal.aborted) health.set(base, { ok: false, at: Date.now(), reason: err.name === 'AbortError' ? 'timeout' : err.message });
+        } finally {
+          clearTimeout(timer);
+          if (--pending === 0) resolve(null);
+        }
+      });
+    });
+    master.abort();
+    if (winner) {
+      console.log(`[x-light] ${winner.base} answered (${winner.results.length} tweets)`);
+      return winner.results.slice(0, limit);
     }
   }
+  console.error(`[x-light] no mirror answered (${candidates.length} tried)`);
+  return [];
+}
 
-  // Skip Scrape.do on Nitter — dashboard showed 502 for xitter/nitter
-
-  return results.slice(0, limit);
+function poolStatus() {
+  return [...health.entries()].map(([base, h]) => ({ base, ok: h.ok, reason: h.reason, ageMin: Math.round((Date.now() - h.at) / 60000) }));
 }
 
 const breaker = require('./breaker');
-module.exports = { searchXLight: breaker.wrap('x-light', searchXLight) };
+module.exports = { searchXLight: breaker.wrap('x-light', searchXLight), searchXLightRaw: searchXLight, poolStatus };

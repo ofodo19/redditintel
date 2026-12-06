@@ -12,6 +12,10 @@ const serper = require('./providers/serper-multi');
 const fetchChain = require('./providers/fetchChain');
 const xLight = require('./providers/x-light');
 const blueskyLight = require('./providers/bluesky-light');
+const mastodonLight = require('./providers/mastodon-light');
+const lemmyLight = require('./providers/lemmy-light');
+const fxtwitter = require('./providers/fxtwitter');
+const socialExpand = require('./providers/social-expand');
 const instagramLight = require('./providers/instagram-light');
 const threadsLight = require('./providers/threads-light');
 const facebookLight = require('./providers/facebook-light');
@@ -170,6 +174,86 @@ async function getLauncherDiscovery(platformId, parsed, searchString, countries,
   }
 }
 
+// Shared mapper for the open-API sources (Bluesky, Mastodon, Lemmy).
+function mapOpenApiResults(platformId, prefix, raw, parsed, timeRange, fallbackSource) {
+  return raw
+    .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
+    .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
+    .map((r, i) => ({
+      id: `${prefix}_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+      platform: platformId,
+      country: null,
+      title: r.title,
+      snippet: r.snippet,
+      source: r.source && !/-light$/.test(r.source) ? r.source : fallbackSource,
+      url: r.url,
+      minsAgo: r.minsAgo,
+      real: true,
+      discovery: false,
+      stats: r.stats || null,
+    }));
+}
+
+const X_MIN_BEFORE_NITTER = parseInt(process.env.X_MIN_RESULTS_BEFORE_NITTER || '3', 10);
+
+// X / Twitter: (1) Google finds the post links, (2) FxTwitter fills in the real text, time and
+// engagement for each post, (3) Nitter mirrors are tried only when too few posts were found.
+async function getXResults(parsed, searchString, lightQuery, countryList, timeRange, notes) {
+  const plat = PLATFORMS.x;
+  const firstCountry = countryList[0] ? COUNTRIES[countryList[0]] : null;
+  const errors = [];
+  let items = [];
+
+  try {
+    const raw = await serper.platformDiscovery(searchString, plat.searchDomain, firstCountry, timeRange);
+    if (raw.note) notes.push(`X / Twitter: ${raw.note}`);
+    items = raw.map(r => ({
+      url: r.url, title: r.title, snippet: r.snippet, minsAgo: parseRelativeDate(r.date),
+      enriched: false, stats: null,
+    }));
+    notes.push(`X / Twitter: Google (site:${plat.searchDomain}) returned ${raw.length} result(s)`);
+  } catch (e) {
+    errors.push(`X / Twitter discovery: ${e.message}`);
+  }
+
+  if (items.length) {
+    const { tried, enriched } = await fxtwitter.enrichMany(items, { max: 10 });
+    if (tried) notes.push(`X / Twitter: FxTwitter filled in ${enriched} of ${tried} post(s)${fxtwitter.isBlocked() ? ' (rate-limited, paused 5 min)' : ''}`);
+  }
+
+  const keep = (r) => passesIgnore(parsed, `${r.title} ${r.snippet}`) && withinTimeRangeTrusted(r.minsAgo, timeRange);
+  items = items.filter(keep);
+
+  if (items.length < X_MIN_BEFORE_NITTER) {
+    try {
+      const nit = await xLight.searchXLight(lightQuery, { limit: 12 });
+      const have = new Set(items.map(r => r.url));
+      const added = nit.filter(r => !have.has(r.url)).map(r => ({
+        url: r.url, title: r.title, snippet: r.snippet, minsAgo: r.minsAgo, enriched: false, stats: null, viaNitter: true,
+      })).filter(keep);
+      items.push(...added);
+      notes.push(`X / Twitter: only ${items.length - added.length} from Google, tried Nitter mirrors: ${nit.length} raw, ${added.length} added`);
+    } catch (e) {
+      notes.push(`X / Twitter: Nitter fallback failed: ${e.message}`);
+    }
+  }
+
+  const results = items.map((r, i) => ({
+    id: `x_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
+    platform: 'x',
+    country: null,
+    title: r.title,
+    snippet: r.snippet,
+    source: 'x.com',
+    url: r.url,
+    minsAgo: r.minsAgo,
+    real: true,
+    discovery: !r.enriched && !r.viaNitter,
+    stats: r.stats || null,
+  }));
+  return { results, errors };
+}
+
 function buildLauncherUrl(platformId, searchString, country) {
   const q = encodeURIComponent(searchString || '');
   switch (platformId) {
@@ -179,6 +263,8 @@ function buildLauncherUrl(platformId, searchString, country) {
     case 'instagram': return `https://www.instagram.com/explore/search/keyword/?q=${q}`;
     case 'threads': return `https://www.threads.com/search?q=${q}&serp_type=default`;
     case 'bluesky': return `https://bsky.app/search?q=${q}`;
+    case 'mastodon': return `https://mastodon.social/search?q=${q}`;
+    case 'lemmy': return `https://lemmy.world/search?q=${q}&type=Posts&sort=New`;
     case 'craigslist': {
       const city = (country && country.craigslistCities && country.craigslistCities[0]) || 'newyork';
       return `https://${city}.craigslist.org/search/gigs?query=${q}`;
@@ -232,26 +318,33 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
         countryList.forEach(cKey => {
           launcherLinks[`craigslist_${cKey}`] = buildLauncherUrl('craigslist', searchString, COUNTRIES[cKey]);
         });
+      } else if (platformId === 'mastodon') {
+        try {
+          const raw = await mastodonLight.searchMastodon(lightQuery, { limit: 30, sinceMinutes: timeRangeMaxMinutes(timeRange) });
+          const kept = mapOpenApiResults('mastodon', 'masto', raw, parsed, timeRange, 'mastodon');
+          allResults.push(...kept);
+          notes.push(`Mastodon: ${raw.length} matched, ${kept.length} kept [${raw.note || ''}]`);
+        } catch (e) {
+          notes.push(`Mastodon failed: ${e.message}`);
+        }
+        launcherLinks.mastodon = buildLauncherUrl('mastodon', searchString, null);
+      } else if (platformId === 'lemmy') {
+        try {
+          const raw = await lemmyLight.searchLemmy(lightQuery, { limit: 30, sinceMinutes: timeRangeMaxMinutes(timeRange) });
+          const kept = mapOpenApiResults('lemmy', 'lemmy', raw, parsed, timeRange, 'lemmy');
+          allResults.push(...kept);
+          notes.push(`Lemmy: ${raw.length} matched, ${kept.length} kept [${raw.note || ''}]`);
+        } catch (e) {
+          notes.push(`Lemmy failed: ${e.message}`);
+        }
+        launcherLinks.lemmy = buildLauncherUrl('lemmy', searchString, null);
       } else if (platformId === 'bluesky') {
         try {
           const raw = await blueskyLight.searchBluesky(lightQuery, { limit: 30, sinceMinutes: timeRangeMaxMinutes(timeRange) });
-          const kept = raw
-            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
-            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
-            .map((r, i) => ({
-              id: `bluesky_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
-              platform: 'bluesky',
-              country: null,
-              title: r.title,
-              snippet: r.snippet,
-              source: 'bsky.app',
-              url: r.url,
-              minsAgo: r.minsAgo,
-              real: true,
-              discovery: false,
-            }));
+          const kept = mapOpenApiResults('bluesky', 'bluesky', raw, parsed, timeRange, 'bsky.app')
+            .map(r => ({ ...r, source: 'bsky.app' }));
           allResults.push(...kept);
-          notes.push(`Bluesky: public API returned ${raw.length}, ${kept.length} kept`);
+          notes.push(`Bluesky: public API returned ${raw.length}, ${kept.length} kept${raw.note ? ' (' + raw.note + ')' : ''}`);
         } catch (e) {
           notes.push(`Bluesky public API failed: ${e.message}`);
         }
@@ -266,28 +359,12 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
 
     if (plat.mode === 'launcher+search') {
       if (platformId === 'x') {
-        try {
-          const light = await xLight.searchXLight(lightQuery, { limit: 12 });
-          const kept = light
-            .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
-            .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
-            .map((r, i) => ({
-              id: `x_light_${i}_${Buffer.from(r.url).toString('base64').slice(0, 8)}`,
-              platform: 'x',
-              country: null,
-              title: r.title,
-              snippet: r.snippet,
-              source: 'x.com',
-              url: r.url,
-              minsAgo: r.minsAgo,
-              real: true,
-              discovery: false,
-            }));
-          allResults.push(...kept);
-          notes.push(`X light scrape: ${light.length} raw, ${kept.length} kept`);
-        } catch (e) {
-          notes.push(`X light scrape failed: ${e.message}`);
-        }
+        const xr = await getXResults(parsed, searchString, lightQuery, countryList, timeRange, notes);
+        allResults.push(...xr.results);
+        errors.push(...xr.errors);
+        launcherLinks.x = buildLauncherUrl('x', searchString, COUNTRIES[countryList[0]]);
+        perPlatformCount.x = allResults.length - before;
+        return;
       }
 
       if (platformId === 'instagram') {
@@ -482,7 +559,14 @@ router.post('/expand', async (req, res) => {
         stats: posting.price || posting.location ? { price: posting.price, location: posting.location } : null,
       };
     } else {
-      result = await fetchChain.fetchPage(url, country);
+      // Sources with a real API (X via FxTwitter, Bluesky, Mastodon, Lemmy) open without any scraping proxy.
+      let social = null;
+      try {
+        social = await socialExpand.expandSocial(url, platform);
+      } catch (e) {
+        console.error('[expand social]', e.message);
+      }
+      result = social || await fetchChain.fetchPage(url, country);
     }
 
     const text = result.text || '';
@@ -509,6 +593,44 @@ router.post('/expand', async (req, res) => {
     console.error('[expand]', e.message);
     res.status(502).json({ error: e.message || 'expand failed' });
   }
+});
+
+// Author's recent posts (Bluesky): GET /api/platforms/author?handle=someone.bsky.social
+router.get('/author', async (req, res) => {
+  const handle = String(req.query.handle || '').replace(/^@/, '').trim();
+  if (!handle) return res.status(400).json({ error: 'handle required' });
+  try {
+    const posts = await blueskyLight.getAuthorFeed(handle, { limit: Math.min(50, parseInt(req.query.limit, 10) || 20) });
+    res.json({ handle, posts });
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+// Quick self-test of the open-API sources: GET /api/platforms/health
+router.get('/health', async (req, res) => {
+  const timed = async (fn) => {
+    const t0 = Date.now();
+    try {
+      const detail = await fn();
+      return { ok: true, ms: Date.now() - t0, detail };
+    } catch (e) {
+      return { ok: false, ms: Date.now() - t0, detail: e.message };
+    }
+  };
+  const [bsky, masto, lem, fx] = await Promise.all([
+    timed(async () => { const r = await blueskyLight.searchBluesky('news', { limit: 3 }); return `${r.length} post(s)`; }),
+    timed(async () => { const r = await mastodonLight.searchMastodon('news', { limit: 5 }); return `${r.length} post(s) [${r.note}]`; }),
+    timed(async () => { const r = await lemmyLight.searchLemmy('news', { limit: 5 }); return `${r.length} post(s) [${r.note}]`; }),
+    timed(async () => { const t = await fxtwitter.fetchStatus('jack', '20'); if (!t) throw new Error('no data'); return `ok: ${t.title}`; }),
+  ]);
+  const nitter = req.query.nitter === '1'
+    ? await timed(async () => { const r = await xLight.searchXLightRaw('news', { limit: 3 }); return `${r.length} tweet(s)`; })
+    : { ok: null, detail: 'add ?nitter=1 to test the mirrors live' };
+  res.json({
+    bluesky: bsky, mastodon: masto, lemmy: lem, fxtwitter: fx,
+    nitter: { ...nitter, mirrors: xLight.poolStatus() },
+  });
 });
 
 router.get('/quota', (req, res) => {
