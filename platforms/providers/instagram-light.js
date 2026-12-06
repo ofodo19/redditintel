@@ -144,4 +144,5 @@ async function searchInstagramLight(query, { limit = 15 } = {}) {
   return [];
 }
 
-module.exports = { searchInstagramLight };
+const breaker = require('./breaker');
+module.exports = { searchInstagramLight: breaker.wrap('instagram-light', searchInstagramLight) };

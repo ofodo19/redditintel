@@ -42,7 +42,7 @@ const PLATFORMS = {
   threads: {
     name: 'Threads',
     mode: 'launcher+search', // light public search first, then Serper discovery
-    searchDomain: 'threads.net',
+    searchDomain: 'threads.com|threads.net', // Meta moved Threads to threads.com (Apr 2025); Google now indexes .com
   },
 };
 

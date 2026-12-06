@@ -56,12 +56,12 @@ function extractPostsFromBlob(blob, limit) {
   const results = [];
   const seen = new Set();
 
-  // URLs: https://www.threads.net/@user/post/CODE  or threads.com
+  // URLs: https://www.threads.com/@user/post/CODE  or threads.com
   const urlRe = /https?:\/\/(?:www\.)?threads\.(?:net|com)\/@([A-Za-z0-9._]+)\/post\/([A-Za-z0-9_-]+)/g;
   let m;
   const urlHits = [];
   while ((m = urlRe.exec(blob)) && urlHits.length < limit * 3) {
-    const url = `https://www.threads.net/@${m[1]}/post/${m[2]}`;
+    const url = `https://www.threads.com/@${m[1]}/post/${m[2]}`;
     if (seen.has(url)) continue;
     seen.add(url);
     urlHits.push({ handle: m[1], code: m[2], url });
@@ -112,13 +112,13 @@ async function tryGraphqlSearch(query, limit) {
       variables,
       doc_id: '24164601679868067', // keyword search-ish; fails gracefully if stale
     });
-    const data = await fetchJson('https://www.threads.net/api/graphql', {
+    const data = await fetchJson('https://www.threads.com/api/graphql', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',
         'X-IG-App-ID': IG_APP_ID,
         'X-FB-LSD': 'AVqbxe3J_LA',
-        'Referer': 'https://www.threads.net/search',
+        'Referer': 'https://www.threads.com/search',
       },
       body: body.toString(),
     });
@@ -133,7 +133,7 @@ async function tryGraphqlSearch(query, limit) {
  * Scrape the public search HTML for embedded result JSON.
  */
 async function trySearchPage(query, limit, { viaProxy = false } = {}) {
-  const url = `https://www.threads.net/search?q=${encodeURIComponent(query)}&serp_type=default`;
+  const url = `https://www.threads.com/search?q=${encodeURIComponent(query)}&serp_type=default`;
   const html = await fetchText(url, { 'X-IG-App-ID': IG_APP_ID }, { viaProxy });
   // Prefer script JSON blobs
   const $ = cheerio.load(html);
@@ -184,4 +184,5 @@ async function searchThreadsLight(query, { limit = 15 } = {}) {
   return [];
 }
 
-module.exports = { searchThreadsLight };
+const breaker = require('./breaker');
+module.exports = { searchThreadsLight: breaker.wrap('threads-light', searchThreadsLight) };

@@ -130,4 +130,5 @@ async function searchLinkedInLight(query, { limit = 12 } = {}) {
   return [];
 }
 
-module.exports = { searchLinkedInLight };
+const breaker = require('./breaker');
+module.exports = { searchLinkedInLight: breaker.wrap('linkedin-light', searchLinkedInLight) };

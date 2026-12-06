@@ -143,4 +143,5 @@ async function searchXLight(query, { limit = 18 } = {}) {
   return results.slice(0, limit);
 }
 
-module.exports = { searchXLight };
+const breaker = require('./breaker');
+module.exports = { searchXLight: breaker.wrap('x-light', searchXLight) };

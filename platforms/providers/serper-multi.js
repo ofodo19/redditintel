@@ -86,25 +86,66 @@ function timeRangeToTbs(rangeId) {
   return { all: undefined, '1h': 'qdr:h', '1d': 'qdr:d', '1w': 'qdr:w', '1m': 'qdr:m' }[rangeId];
 }
 
+// Google-style "-ignore" terms. routes.js already applies the Ignore list locally (passesIgnore),
+// so dropping them from a query that returned nothing loses no filtering.
+function stripNegatives(q) {
+  return String(q || '').replace(/(^|\s)-"[^"]+"/g, ' ').replace(/(^|\s)-\S+/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+const WIDER_RANGE = { '1h': '1d', '1d': '1w', '1w': '1m' };
+
+// Tries each query variant in order and returns the first non-empty result set. If every variant
+// is empty for the requested time range, retries the simplest variant once with the next wider
+// range. The returned array carries a `.note` describing what it had to do (shown in Search details).
+async function searchLadder(variants, { gl, timeRange }) {
+  const uniq = [...new Set(variants.filter(Boolean))];
+  for (let i = 0; i < uniq.length; i++) {
+    const out = await rawSearch(uniq[i], { gl, tbs: timeRangeToTbs(timeRange) });
+    if (out.length) {
+      if (i > 0) out.note = `empty on first try; retried with a simpler query (variant ${i + 1}/${uniq.length})`;
+      return out;
+    }
+  }
+  const wider = WIDER_RANGE[timeRange];
+  if (wider) {
+    const out = await rawSearch(uniq[uniq.length - 1], { gl, tbs: timeRangeToTbs(wider) });
+    if (out.length) {
+      out.note = `nothing in the ${timeRange} window; widened to ${wider} (results may be older than selected)`;
+      return out;
+    }
+  }
+  const empty = [];
+  empty.note = `Google returned nothing even after ${uniq.length} query variant(s)${wider ? ' and a wider time range' : ''}`;
+  return empty;
+}
+
 // General web search, optionally biased to a country
 async function generalWeb(searchString, country, timeRange) {
   const gl = (country && country.gl) || 'us';
-  return rawSearch(searchString, { gl, tbs: timeRangeToTbs(timeRange) });
+  return searchLadder([searchString, stripNegatives(searchString)], { gl, timeRange });
 }
 
 // University / research-focused: bias toward .edu and common research-recruitment sites
 async function universityResearch(searchString, country, timeRange) {
   const gl = (country && country.gl) || 'us';
-  const q = `${searchString} (site:edu OR site:sona-systems.com OR site:researchmatch.org OR "focus group" OR "research study")`;
-  return rawSearch(q, { gl, tbs: timeRangeToTbs(timeRange) });
+  const base = stripNegatives(searchString);
+  return searchLadder([
+    `${searchString} (site:edu OR site:sona-systems.com OR site:researchmatch.org OR "focus group" OR "research study")`,
+    `${base} (site:edu OR "research study" OR "focus group")`,
+    `${base} site:edu`,
+    `${base} "research study" participants`,
+  ], { gl, timeRange });
 }
 
 // Discovery snippets for a platform we don't have a direct API for (X, LinkedIn, Facebook,
-// Craigslist) — stays 100% on Google's side of the fence, never touches the target platform.
+// Craigslist, Threads) — stays 100% on Google's side of the fence, never touches the target platform.
+// `domain` may hold several hosts separated by "|" (e.g. "threads.com|threads.net").
 async function platformDiscovery(searchString, domain, country, timeRange) {
   const gl = (country && country.gl) || 'us';
-  const q = `${searchString} site:${domain}`;
-  return rawSearch(q, { gl, tbs: timeRangeToTbs(timeRange) });
+  const domains = String(domain).split('|').map(d => d.trim()).filter(Boolean);
+  const site = domains.length > 1 ? `(${domains.map(d => `site:${d}`).join(' OR ')})` : `site:${domains[0]}`;
+  const base = stripNegatives(searchString);
+  return searchLadder([`${searchString} ${site}`, `${base} ${site}`], { gl, timeRange });
 }
 
 // Get key rotation stats
@@ -121,6 +162,7 @@ module.exports = {
   generalWeb, 
   universityResearch, 
   platformDiscovery,
+  stripNegatives,
   timeRangeToTbs,
   getStats 
 };

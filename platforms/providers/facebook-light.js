@@ -158,4 +158,5 @@ async function searchFacebookLight(query, { limit = 12 } = {}) {
   return [];
 }
 
-module.exports = { searchFacebookLight };
+const breaker = require('./breaker');
+module.exports = { searchFacebookLight: breaker.wrap('facebook-light', searchFacebookLight) };

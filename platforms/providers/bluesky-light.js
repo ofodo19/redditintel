@@ -11,14 +11,17 @@ const HOSTS = [
   'https://public.api.bsky.app',
 ];
 
-async function searchBluesky(query, { limit = 15 } = {}) {
+async function searchBluesky(query, { limit = 15, sinceMinutes = null } = {}) {
   const q = (query || '').trim();
   if (!q) return [];
 
   let lastErr = null;
   for (const host of HOSTS) {
     try {
-      const url = `${host}/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(q)}&limit=${Math.min(limit, 25)}`;
+      // sort=latest + since lets Bluesky itself return only posts inside the selected time range
+      // (previously it returned the top posts of all time and the app discarded most of them).
+      let url = `${host}/xrpc/app.bsky.feed.searchPosts?q=${encodeURIComponent(q)}&limit=${Math.min(limit, 100)}&sort=latest`;
+      if (sinceMinutes) url += `&since=${encodeURIComponent(new Date(Date.now() - sinceMinutes * 60000).toISOString())}`;
       const res = await fetch(url, {
         headers: {
           'Accept': 'application/json',

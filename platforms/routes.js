@@ -112,6 +112,7 @@ async function getSearchBackedResults(platformId, parsed, searchString, countrie
       else if (platformId === 'university') raw = await serper.universityResearch(searchString, country, timeRange);
       else raw = await serper.platformDiscovery(searchString, plat.searchDomain, country, timeRange);
 
+      if (raw.note) notes.push(`${plat.name} (${country ? country.name : cKey}): ${raw.note}`);
       const before = results.length;
       raw.forEach((r, i) => {
         const text = `${r.title} ${r.snippet}`;
@@ -143,6 +144,7 @@ async function getLauncherDiscovery(platformId, parsed, searchString, countries,
   const firstCountry = countries[0] ? COUNTRIES[countries[0]] : null;
   try {
     const raw = await serper.platformDiscovery(searchString, plat.searchDomain, firstCountry, timeRange);
+    if (raw.note) notes.push(`${plat.name}: ${raw.note}`);
     const kept = raw
       .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
       .map((r, i) => {
@@ -161,7 +163,7 @@ async function getLauncherDiscovery(platformId, parsed, searchString, countries,
         };
       })
       .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange));
-    notes.push(`${plat.name}: Google (site:${plat.searchDomain}) returned ${raw.length} result(s), ${kept.length} kept`);
+    notes.push(`${plat.name}: Google (site:${String(plat.searchDomain).split('|').join(' OR site:')}) returned ${raw.length} result(s), ${kept.length} kept`);
     return kept;
   } catch (e) {
     return { error: `${plat.name} discovery: ${e.message}` };
@@ -175,7 +177,7 @@ function buildLauncherUrl(platformId, searchString, country) {
     case 'linkedin': return `https://www.linkedin.com/search/results/content/?keywords=${q}`;
     case 'facebook': return `https://www.facebook.com/search/posts/?q=${q}`;
     case 'instagram': return `https://www.instagram.com/explore/search/keyword/?q=${q}`;
-    case 'threads': return `https://www.threads.net/search?q=${q}&serp_type=default`;
+    case 'threads': return `https://www.threads.com/search?q=${q}&serp_type=default`;
     case 'bluesky': return `https://bsky.app/search?q=${q}`;
     case 'craigslist': {
       const city = (country && country.craigslistCities && country.craigslistCities[0]) || 'newyork';
@@ -232,7 +234,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
         });
       } else if (platformId === 'bluesky') {
         try {
-          const raw = await blueskyLight.searchBluesky(lightQuery, { limit: 15 });
+          const raw = await blueskyLight.searchBluesky(lightQuery, { limit: 30, sinceMinutes: timeRangeMaxMinutes(timeRange) });
           const kept = raw
             .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
             .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
@@ -325,7 +327,7 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
               country: null,
               title: r.title,
               snippet: r.snippet,
-              source: 'threads.net',
+              source: 'threads.com',
               url: r.url,
               minsAgo: r.minsAgo,
               real: true,
