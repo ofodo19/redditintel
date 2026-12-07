@@ -12,6 +12,7 @@
 const firecrawl = require('./firecrawl-multi');
 const scrapedo = require('./scrapedo-multi');
 const scraperapi = require('./scraperapi-multi');
+const hasdata = require('./hasdata-multi');
 const scrapingbot = require('./scrapingbot');
 const brightdata = require('./brightdata');
 const axios = require('axios');
@@ -140,6 +141,7 @@ function providerList(countryCode) {
     }},
     { name: 'scrapedo', run: async (u) => ({ kind: 'html', content: (await scrapedo.fetchRaw(u, { countryCode })).html }) },
     { name: 'scraperapi', run: async (u) => ({ kind: 'html', content: (await scraperapi.fetchRaw(u, { countryCode })).html }) },
+    { name: 'hasdata', run: async (u) => ({ kind: 'html', content: (await hasdata.fetchRaw(u, { countryCode, render: true })).html }) },
     { name: 'scrapingbot', run: async (u) => ({ kind: 'html', content: (await scrapingbot.fetchRaw(u, { countryCode })).html }) },
     { name: 'brightdata', run: async (u) => ({ kind: 'html', content: (await brightdata.fetchViaUnlocker(u, { countryCode })).html }) },
     // plain HTTP last: works for lots of public sites + free mirrors, no credits used

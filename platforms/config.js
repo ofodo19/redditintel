@@ -79,6 +79,8 @@ const PROVIDER_BUDGETS = {
   scraperapi: parseInt(process.env.SCRAPERAPI_MONTHLY_BUDGET || '400', 10),
   scrapedo: parseInt(process.env.SCRAPEDO_MONTHLY_BUDGET || '400', 10), // was sharing the scraperapi bucket; split out now that both providers are active
   proxyscrape: parseInt(process.env.PROXYSCRAPE_MONTHLY_BUDGET || '0', 10), // off by default
+  hasdata: parseInt(process.env.HASDATA_MONTHLY_BUDGET || '1000', 10),          // counted in estimated credits, not requests (see hasdata-multi.js)
+  scrapecreators: parseInt(process.env.SCRAPECREATORS_MONTHLY_BUDGET || '100', 10), // 1 credit per request; raise to match your trial/plan
   brightdata: parseInt(process.env.BRIGHTDATA_MONTHLY_BUDGET || '0', 10),   // off by default
   scrapingbot: parseInt(process.env.SCRAPINGBOT_MONTHLY_BUDGET || '0', 10), // off by default
 };

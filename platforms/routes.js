@@ -21,6 +21,8 @@ const threadsLight = require('./providers/threads-light');
 const facebookLight = require('./providers/facebook-light');
 const linkedinLight = require('./providers/linkedin-light');
 const quota = require('./quota');
+const scrapecreators = require('./providers/scrapecreators-multi');
+const hasdata = require('./providers/hasdata-multi');
 const extract = require('./extract');
 
 // ---- helpers ----
@@ -394,7 +396,13 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
 
       if (platformId === 'threads') {
         try {
-          const light = await threadsLight.searchThreadsLight(lightQuery, { limit: 12 });
+          let light = await threadsLight.searchThreadsLight(lightQuery, { limit: 12 });
+          if (!light.length && scrapecreators.isConfigured() && process.env.THREADS_USE_SCRAPECREATORS !== 'false') {
+            try {
+              light = (await scrapecreators.threadsSearch(lightQuery)).slice(0, 12);
+              notes.push(`Threads: light viewer empty, ScrapeCreators returned ${light.length}`);
+            } catch (e) { notes.push(`Threads ScrapeCreators failed: ${e.message}`); }
+          }
           const kept = light
             .filter(r => passesIgnore(parsed, `${r.title} ${r.snippet}`))
             .filter(r => withinTimeRangeTrusted(r.minsAgo, timeRange))
@@ -631,6 +639,42 @@ router.get('/health', async (req, res) => {
     bluesky: bsky, mastodon: masto, lemmy: lem, fxtwitter: fx,
     nitter: { ...nitter, mirrors: xLight.poolStatus() },
   });
+});
+
+// One-shot self-test for the two paid providers: shows status, what came back and which top-level
+// keys the response has, so mapper problems are visible. Costs about 2 ScrapeCreators credits and
+// 1-5 HasData credits per run. Add ?sc=0 or ?hd=0 to skip one of them.
+router.get('/providers-test', async (req, res) => {
+  const out = {};
+  const t0 = () => Date.now();
+  if (req.query.hd !== '0') {
+    const t = t0();
+    if (!hasdata.isConfigured()) out.hasdata = { ok: false, error: 'not configured' };
+    else {
+      try {
+        const url = 'https://www.reddit.com/search.json?q=test&limit=3&raw_json=1';
+        const a = await hasdata.fetchRaw(url, { render: false });
+        let j = null; try { j = JSON.parse(a.html); } catch (_) {}
+        out.hasdata = { ok: !!(j && j.data), ms: Date.now() - t, redditJsonPosts: j && j.data ? j.data.children.length : 0, head: a.html.slice(0, 160) };
+      } catch (e) { out.hasdata = { ok: false, ms: Date.now() - t, error: e.message }; }
+    }
+  }
+  if (req.query.sc !== '0') {
+    const t = t0();
+    if (!scrapecreators.isConfigured()) out.scrapecreators = { ok: false, error: 'not configured' };
+    else {
+      try {
+        const raw = await scrapecreators.get('/v1/reddit/search', { query: 'test' });
+        const mapped = await scrapecreators.redditSearch('test').catch((e) => ({ error: e.message }));
+        out.scrapecreators = {
+          ok: !mapped.error, ms: Date.now() - t,
+          topLevelKeys: Object.keys(raw || {}), mappedPosts: mapped.posts ? mapped.posts.length : 0,
+          firstMapped: mapped.posts ? mapped.posts[0] : undefined, mapError: mapped.error,
+        };
+      } catch (e) { out.scrapecreators = { ok: false, ms: Date.now() - t, error: e.message }; }
+    }
+  }
+  res.json(out);
 });
 
 router.get('/quota', (req, res) => {

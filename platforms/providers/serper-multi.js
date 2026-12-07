@@ -4,6 +4,7 @@
 
 const KeyRotator = require('./keyRotator');
 const quota = require('../quota');
+const hasdata = require('./hasdata-multi');
 
 // Initialize key rotator with Serper keys from environment
 function initSerperKeys() {
@@ -29,7 +30,7 @@ function initSerperKeys() {
 
 const serperRotator = initSerperKeys();
 
-async function rawSearch(q, { gl = 'us', num = 10, tbs } = {}) {
+async function serperSearch(q, { gl = 'us', num = 10, tbs } = {}) {
   if (!serperRotator || serperRotator.getAllKeys().length === 0) {
     throw new Error('Serper not configured (SERPER_API_KEY or SERPER_API_KEY_1, SERPER_API_KEY_2, etc.)');
   }
@@ -80,6 +81,24 @@ async function rawSearch(q, { gl = 'us', num = 10, tbs } = {}) {
   }
 
   throw lastError || new Error('All Serper keys exhausted or failed');
+}
+
+// Serper first. Only when Serper is unconfigured, out of budget or failing on every key does the
+// search go to HasData's Google SERP API (about 10 credits each). An EMPTY answer is not a failure
+// and never triggers the fallback. Turn off with HASDATA_SERP_FALLBACK=false.
+async function rawSearch(q, opts = {}) {
+  try {
+    return await serperSearch(q, opts);
+  } catch (err) {
+    if (process.env.HASDATA_SERP_FALLBACK === 'false' || !hasdata.isConfigured()) throw err;
+    try {
+      const out = await hasdata.serpSearch(q, opts);
+      console.log(`[Search] Serper failed (${err.message}); HasData answered with ${out.length} result(s)`);
+      return out;
+    } catch (err2) {
+      throw new Error(`${err.message}; HasData fallback: ${err2.message}`);
+    }
+  }
 }
 
 function timeRangeToTbs(rangeId) {

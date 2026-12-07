@@ -1,5 +1,7 @@
 import scrapedo from "./platforms/providers/scrapedo-multi.js";
 import scraperapi from "./platforms/providers/scraperapi-multi.js";
+import hasdata from "./platforms/providers/hasdata-multi.js";
+import scrapecreators from "./platforms/providers/scrapecreators-multi.js";
 
 // -----------------------------------------------------------------------
 // Reddit source that does NOT depend on Redlib.
@@ -14,6 +16,12 @@ import scraperapi from "./platforms/providers/scraperapi-multi.js";
 //                 REDDIT_CLIENT_SECRET (optional; skipped when unset).
 //
 // Env (all optional):
+//   REDDIT_PRIMARY        auto (default) | json | off
+//                         auto = ScrapeCreators first when SCRAPECREATORS_API_KEY is set, then the
+//                                proxy-JSON route below, then OAuth.
+//                         json = proxy-JSON route first, ScrapeCreators only if that fails.
+//                         off  = never use ScrapeCreators.
+//   REDDIT_SC_COMMENT_PAGES  ScrapeCreators comment pages per thread (default 1, ~1 credit each)
 //   REDDIT_PROXY_TIER     auto (default) | standard | premium
 //   REDDIT_MAX_PAGES      default 5 (100 posts per page)
 //   REDDIT_CACHE_TTL_MS   default 60000 — identical requests reuse the
@@ -43,6 +51,7 @@ function buildAttempts() {
   const providers = [
     { name: "scrape.do", mod: scrapedo, premium: { super: "true" } },
     { name: "scraperapi", mod: scraperapi, premium: { premium: "true" } },
+    { name: "hasdata", mod: hasdata, premium: { proxyType: "residential" } },
   ];
   const out = [];
   for (const tier of tiers) {
@@ -155,7 +164,7 @@ function mapPost(d) {
   };
 }
 
-export async function searchRedditJson(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+async function searchViaJson(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
   const path = subreddit ? `/r/${encodeURIComponent(subreddit)}/search` : "/search";
   const base = { q: query, sort, restrict_sr: subreddit ? "on" : "off", type: "link" };
   if (timeRange) base.t = timeRange;
@@ -201,7 +210,7 @@ function mapComments(listing) {
   return out;
 }
 
-export async function fetchRedditPostJson(pathOrUrl) {
+async function threadViaJson(pathOrUrl) {
   let path = pathOrUrl;
   if (/^https?:/i.test(path)) { try { path = new URL(path).pathname; } catch { /* keep */ } }
   path = "/" + path.replace(/^\/+/, "").split("?")[0];
@@ -220,4 +229,81 @@ export async function fetchRedditPostJson(pathOrUrl) {
     permalink: `${WWW}${d.permalink || path}`,
     comments: mapComments(r.json[1]),
   };
+}
+
+
+// ---- ScrapeCreators route + public entry points --------------------------
+
+function scMode() {
+  const m = (process.env.REDDIT_PRIMARY || "auto").toLowerCase();
+  if (m === "off" || !scrapecreators.isConfigured()) return "off";
+  return m === "json" ? "json" : "auto";
+}
+
+async function searchViaScrapeCreators(query, { subreddit, sort = "relevance", limit = 25, timeRange = "" } = {}) {
+  const results = [];
+  const seen = new Set();
+  let after = null;
+  for (let page = 0; page < MAX_PAGES && results.length < limit; page++) {
+    const key = `sc:${subreddit || ""}|${query}|${sort}|${timeRange}|${after || ""}`;
+    let r = cacheGet(key);
+    if (!r) {
+      r = await scrapecreators.redditSearch(query, { subreddit, sort, timeRange, after });
+      cacheSet(key, r);
+    }
+    for (const p of r.posts) if (!seen.has(p.id)) { seen.add(p.id); results.push(p); }
+    after = r.after;
+    if (!after || !r.posts.length) break;
+  }
+  const out = results.slice(0, limit);
+  Object.defineProperty(out, "_debug", { value: { source: "scrapecreators" }, enumerable: false });
+  return out;
+}
+
+export async function searchRedditJson(query, opts = {}) {
+  const mode = scMode();
+  const errors = [];
+  if (mode === "auto") {
+    try { return await searchViaScrapeCreators(query, opts); } catch (err) { errors.push(`scrapecreators (${err.message})`); }
+  }
+  try {
+    const out = await searchViaJson(query, opts);
+    if (!errors.length) return out;
+    // _debug on the original array is read-only, so hand back a copy that carries the fallback reason
+    const copy = out.slice();
+    Object.defineProperty(copy, "_debug", { value: { ...(out._debug || {}), fallbackReason: errors.join("; ") }, enumerable: false });
+    return copy;
+  } catch (err) {
+    errors.push(err.message);
+  }
+  if (mode === "json") {
+    try { return await searchViaScrapeCreators(query, opts); } catch (err) { errors.push(`scrapecreators (${err.message})`); }
+  }
+  throw new Error(errors.join("; "));
+}
+
+export async function fetchRedditPostJson(pathOrUrl) {
+  const mode = scMode();
+  const errors = [];
+  const scrapeCreators = async () => {
+    let path = pathOrUrl;
+    if (/^https?:/i.test(path)) { try { path = new URL(path).pathname; } catch { /* keep */ } }
+    path = "/" + String(path).replace(/^\/+/, "").split("?")[0];
+    const key = `sc-thread:${path}`;
+    let r = cacheGet(key);
+    if (!r) { r = await scrapecreators.redditThread(`${WWW}${path}`); cacheSet(key, r); }
+    return r;
+  };
+  if (mode === "auto") {
+    try { return await scrapeCreators(); } catch (err) { errors.push(`scrapecreators (${err.message})`); }
+  }
+  try {
+    return await threadViaJson(pathOrUrl);
+  } catch (err) {
+    errors.push(err.message);
+  }
+  if (mode === "json") {
+    try { return await scrapeCreators(); } catch (err) { errors.push(`scrapecreators (${err.message})`); }
+  }
+  throw new Error(errors.join("; "));
 }

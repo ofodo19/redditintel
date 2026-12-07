@@ -40,3 +40,19 @@ After deploying, open  /api/platforms/health?nitter=1  (with your API key as for
 
 ## "View source" opens a copy-friendly reader (2026-12-06, round 4)
 - index.html — clicking "View source ↗" on a platform result now opens a full-screen in-app reader instead of leaving for the original site. Everything inside is selectable (CSS forces user-select:text and touch-callout), links are real <a> elements (long-press -> copy link address), the page address is shown as plain selectable text, and the top bar has Close, "Open original ↗", Copy full text and Copy all links. Ctrl/Cmd/Shift-click (or middle-click) on "View source" still opens the original site in a new tab. Reuses the existing /expand route and its cache; if the page cannot be loaded it shows the reason, the saved snippet and the original address.
+
+## HasData + ScrapeCreators (2026-12-07, round 5)
+No new npm dependencies. Copy the files over the same paths. Two NEW files, five CHANGED.
+
+NEW
+- platforms/providers/hasdata-multi.js — HasData. fetchRaw(url) uses the Web Scraping API (POST https://api.hasdata.com/scrape/web, x-api-key header, jsRendering off by default, proxyType datacenter or residential, raw page back). serpSearch(q) uses the Google SERP API (GET /scrape/google/serp). Keys: HASDATA_API_KEY and HASDATA_API_KEY_1..10 (rotated).
+- platforms/providers/scrapecreators-multi.js — ScrapeCreators. Reddit search (/v1/reddit/search, /v1/reddit/subreddit/search), Reddit thread + comments (/v1/reddit/post/comments), Threads search (/v1/threads/search). Keys: SCRAPECREATORS_API_KEY and _1..10. The response mappers search the JSON for the data (written from the docs, not from live captures), so run /api/platforms/providers-test once.
+
+CHANGED
+- redditSource.js — Reddit order is now: ScrapeCreators (when its key is set) -> proxy JSON (Scrape.do, ScraperAPI, HasData; standard tier then residential/premium) -> official OAuth -> legacy Redlib / old.reddit (unchanged, in scraper.js). REDDIT_PRIMARY=auto (default) | json (proxies first, ScrapeCreators as fallback) | off. REDDIT_SC_COMMENT_PAGES (default 1). debug.source shows who answered; debug.fallbackReason shows why the first choice failed.
+- platforms/providers/fetchChain.js — "Open full post" tries HasData (JS rendering on) after ScraperAPI.
+- platforms/providers/serper-multi.js — if Serper is unconfigured, out of budget or fails on every key, the search goes to HasData's SERP API (about 10 credits). An EMPTY Serper answer does not trigger it. HASDATA_SERP_FALLBACK=false turns it off.
+- platforms/routes.js — Threads: when the light viewer returns nothing, ScrapeCreators search is tried (THREADS_USE_SCRAPECREATORS=false to disable). New GET /api/platforms/providers-test (?hd=0 / ?sc=0 to skip one) shows status, timing and what each provider returned.
+- platforms/config.js — quota entries hasdata (default 1000, counted in estimated credits) and scrapecreators (default 100, 1 per request). Set HASDATA_MONTHLY_BUDGET / SCRAPECREATORS_MONTHLY_BUDGET to match your plans.
+
+Env summary: HASDATA_API_KEY, SCRAPECREATORS_API_KEY (+ optional _1.._10), HASDATA_FETCH_COST (1), HASDATA_RESIDENTIAL_COST (5, a guess), HASDATA_SERP_COST (10).
