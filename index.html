@@ -115,6 +115,17 @@
   .chip-toggle button { flex: 1 1 auto; min-width: 30%; padding: 0.5rem 0.4rem; font-size: 0.66rem; letter-spacing: 0.04em; text-transform: uppercase; background: transparent; border: 1px solid var(--ink); color: var(--ink); cursor: pointer; }
   .chip-toggle button[data-active="true"] { background: var(--ink); color: var(--paper); }
   .entry__snippet { margin: 0.2rem 0 0.2rem; }
+  /* In-app reader opened by "View source": everything inside is selectable / long-press copyable */
+  .pf-ov { position: fixed; inset: 0; z-index: 1000; background: var(--paper); display: flex; flex-direction: column;
+    -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  .pf-ov * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  .pf-ov__bar { display: flex; flex-wrap: wrap; gap: 0.6rem 0.9rem; align-items: center; padding: 0.6rem 0.9rem; border-bottom: 1px solid var(--rule); font-family: var(--font-mono); font-size: 0.7rem; background: var(--paper); }
+  .pf-ov__bar a { color: var(--accent); }
+  .pf-ov__close { font-family: inherit; font-size: inherit; background: transparent; border: 1px solid var(--ink); color: var(--ink); padding: 0.3rem 0.6rem; cursor: pointer; -webkit-user-select: none; user-select: none; }
+  .pf-ov__tools { display: contents; }
+  .pf-ov__body { flex: 1; overflow-y: auto; padding: 0.8rem 1rem 3rem; max-width: 52rem; width: 100%; margin: 0 auto; box-sizing: border-box; -webkit-overflow-scrolling: touch; }
+  .pf-ov__url { font-family: var(--font-mono); font-size: 0.68rem; color: var(--muted); word-break: break-all; margin-bottom: 0.4rem; }
+  .pf-ov__msg { font-family: var(--font-mono); font-size: 0.78rem; line-height: 1.6; }
   .pf-errors { font-family: var(--font-mono); font-size: 0.7rem; color: var(--muted); margin: 0 0 1rem; border: 1px dashed var(--rule); padding: 0.6rem 0.8rem; }
   .pf-errors summary { cursor: pointer; color: var(--accent); }
   .pf-errors pre { white-space: pre-wrap; word-break: break-word; margin: 0.5rem 0 0; font-size: 0.64rem; }
@@ -1278,6 +1289,77 @@ window.SLStore = {
 
   // Full post "reader" view: header, formatted body, stats chips, then the extracted
   // links / emails panels (each item has its own Copy button, plus Copy all).
+  // Opens a result inside the app (full screen) instead of leaving for the original site, so text
+  // and links can be selected / long-pressed / copied. Ctrl/Cmd/Shift-click on "View source"
+  // still opens the original site in a new tab, and the bar has an "Open original" link.
+  function openReaderOverlay(r) {
+    var old = document.getElementById("pfReaderOverlay");
+    if (old) old.remove();
+    var ov = document.createElement("div"); ov.id = "pfReaderOverlay"; ov.className = "pf-ov";
+
+    var bar = document.createElement("div"); bar.className = "pf-ov__bar";
+    var close = document.createElement("button"); close.type = "button"; close.className = "pf-ov__close"; close.textContent = "✕ Close";
+    var orig = document.createElement("a"); orig.href = r.url; orig.target = "_blank"; orig.rel = "noopener"; orig.textContent = "Open original ↗";
+    var tools = document.createElement("span"); tools.className = "pf-ov__tools";
+    bar.appendChild(close); bar.appendChild(orig); bar.appendChild(tools);
+
+    var body = document.createElement("div"); body.className = "pf-ov__body";
+    ov.appendChild(bar); ov.appendChild(body);
+    document.body.appendChild(ov);
+    var prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
+    function done() {
+      ov.remove();
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener("keydown", onKey);
+    }
+    function onKey(e) { if (e.key === "Escape") done(); }
+    close.addEventListener("click", done);
+    document.addEventListener("keydown", onKey);
+
+    function urlLine() {
+      var u = document.createElement("div"); u.className = "pf-ov__url"; u.textContent = r.url;
+      return u;
+    }
+    function render(data) {
+      body.innerHTML = "";
+      tools.innerHTML = "";
+      body.appendChild(urlLine());
+      var holder = document.createElement("div");
+      buildExpanded(holder, tools, r, data);   // copy buttons land in the top bar
+      body.appendChild(holder);
+    }
+    function fail(msg) {
+      body.innerHTML = "";
+      body.appendChild(urlLine());
+      var m = document.createElement("p"); m.className = "pf-ov__msg";
+      m.textContent = "Could not load the page content here: " + msg + ". Use \"Open original\" above, or copy the address shown.";
+      body.appendChild(m);
+      if (r.title || r.snippet) {
+        var t = document.createElement("p"); t.className = "pf-ov__msg"; t.textContent = [r.title, r.snippet].filter(Boolean).join("\n\n");
+        t.style.whiteSpace = "pre-wrap";
+        body.appendChild(t);
+      }
+    }
+
+    if (pfCache[r.url]) { render(pfCache[r.url]); return; }
+    body.appendChild(urlLine());
+    var loading = document.createElement("p"); loading.className = "pf-ov__msg"; loading.textContent = "Loading full content…";
+    body.appendChild(loading);
+    pfFetch("/api/platforms/expand", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: r.url, platform: r.platform, country: r.country, title: r.title, snippet: r.snippet })
+    }).then(function (data) {
+      pfCache[r.url] = data;
+      try { SLStore.setCache("pfExpand", pfCache); } catch (e) {}
+      if (document.getElementById("pfReaderOverlay") === ov) render(data);
+    }).catch(function (err) {
+      if (document.getElementById("pfReaderOverlay") === ov) fail(err.message || "request failed");
+    });
+  }
+
   function buildExpanded(box, footer, r, data) {
     box.innerHTML = "";
     var text = data.text || "";
@@ -1417,6 +1499,12 @@ window.SLStore = {
       footer.className = "entry__footer";
       var src = document.createElement("a");
       src.href = r.url; src.target = "_blank"; src.rel = "noopener"; src.textContent = "View source ↗";
+      src.title = "Opens a copy-friendly view here. Ctrl/Cmd-click opens the original site.";
+      src.addEventListener("click", function (e) {
+        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button === 1) return; // keep normal "open in new tab"
+        e.preventDefault();
+        openReaderOverlay(r);
+      });
       footer.appendChild(src);
       footer.appendChild(makeCopyButton("Copy title+link", function () { return (r.title || "") + "\n" + r.url; }));
       var launch = state.launcherLinks[r.platform] || (r.country && state.launcherLinks["craigslist_" + r.country]);

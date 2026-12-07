@@ -37,3 +37,6 @@ CHANGED files
 - index.html — Mastodon + Lemmy toggles (switched on for existing users); the expand request now also sends the result's platform.
 
 After deploying, open  /api/platforms/health?nitter=1  (with your API key as for the other routes) to see which sources answer from your server.
+
+## "View source" opens a copy-friendly reader (2026-12-06, round 4)
+- index.html — clicking "View source ↗" on a platform result now opens a full-screen in-app reader instead of leaving for the original site. Everything inside is selectable (CSS forces user-select:text and touch-callout), links are real <a> elements (long-press -> copy link address), the page address is shown as plain selectable text, and the top bar has Close, "Open original ↗", Copy full text and Copy all links. Ctrl/Cmd/Shift-click (or middle-click) on "View source" still opens the original site in a new tab. Reuses the existing /expand route and its cache; if the page cannot be loaded it shows the reason, the saved snippet and the original address.
