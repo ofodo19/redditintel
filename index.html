@@ -88,7 +88,11 @@
   .entry__meta { font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); margin-bottom: 0.35rem; }
   .entry__posted { color: var(--accent-green); }
   .entry__title { font-weight: bold; font-size: 1rem; line-height: 1.4; margin: 0 0 0.45rem; }
-  .entry__title a { color: var(--ink); text-decoration: none; }
+  .entry__title a, .entry__title .entry__titletext { color: var(--ink); text-decoration: none; }
+  .entry__title .entry__titletext { cursor: pointer; }
+  /* result text can be selected / long-press copied (only buttons stay unselectable) */
+  .entry, .entry * { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
+  .entry button, .entry .mini-btn { -webkit-user-select: none; user-select: none; }
   .entry__title span.no-thread { color: var(--muted); font-style: italic; }
   .entry__footer { margin-top: 0.5rem; font-family: var(--font-mono); font-size: 0.66rem; color: var(--muted); display: flex; gap: 0.8rem; align-items: center; flex-wrap: wrap; }
   .entry__footer a { color: var(--accent); }
@@ -645,8 +649,10 @@ window.SLStore = {
       var title = document.createElement("h2");
       title.className = "entry__title";
       if (canExpand) {
-        var link = document.createElement("a");
-        link.href = "#"; link.textContent = entry.title;
+        var link = document.createElement("span");
+        link.className = "entry__titletext"; link.setAttribute("role", "button"); link.tabIndex = 0;
+        link.textContent = entry.title;
+        link.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); link.click(); } });
         title.appendChild(link);
       } else {
         var span = document.createElement("span");
@@ -722,7 +728,7 @@ window.SLStore = {
             })
             .catch(function (err) { threadBox.innerHTML = '<p class="entry__body">Could not load thread: ' + err.message + "</p>"; });
         });
-        if (restoreOpen && restoreOpen === entry.permalink) { restoreOpen = null; title.querySelector("a").click(); }
+        if (restoreOpen && restoreOpen === entry.permalink) { restoreOpen = null; title.querySelector(".entry__titletext").click(); }
       }
 
       article.appendChild(stamp); article.appendChild(meta); article.appendChild(title);
@@ -1484,8 +1490,10 @@ window.SLStore = {
 
       var title = document.createElement("h2");
       title.className = "entry__title";
-      var link = document.createElement("a");
-      link.href = "#"; link.textContent = r.title || r.url;
+      var link = document.createElement("span");
+      link.className = "entry__titletext"; link.setAttribute("role", "button"); link.tabIndex = 0;
+      link.textContent = r.title || r.url;
+      link.addEventListener("keydown", function (e) { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); link.click(); } });
       title.appendChild(link);
 
       var snippet = null;
@@ -1498,13 +1506,8 @@ window.SLStore = {
       var footer = document.createElement("div");
       footer.className = "entry__footer";
       var src = document.createElement("a");
-      src.href = r.url; src.target = "_blank"; src.rel = "noopener"; src.textContent = "View source ↗";
-      src.title = "Opens a copy-friendly view here. Ctrl/Cmd-click opens the original site.";
-      src.addEventListener("click", function (e) {
-        if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button === 1) return; // keep normal "open in new tab"
-        e.preventDefault();
-        openReaderOverlay(r);
-      });
+      src.href = r.url; src.target = "_blank"; src.rel = "noopener noreferrer"; src.textContent = "View source ↗";
+      src.title = "Opens the original post on " + (r.source || "the original site");
       footer.appendChild(src);
       footer.appendChild(makeCopyButton("Copy title+link", function () { return (r.title || "") + "\n" + r.url; }));
       var launch = state.launcherLinks[r.platform] || (r.country && state.launcherLinks["craigslist_" + r.country]);

@@ -329,6 +329,11 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
         } catch (e) {
           notes.push(`Mastodon failed: ${e.message}`);
         }
+        if (!allResults.some(r => r.platform === 'mastodon')) {
+          const disc = await getLauncherDiscovery('mastodon', parsed, searchString, countryList, timeRange, notes);
+          if (Array.isArray(disc)) allResults.push(...disc);
+          else if (disc && disc.error) errors.push(disc.error);
+        }
         launcherLinks.mastodon = buildLauncherUrl('mastodon', searchString, null);
       } else if (platformId === 'lemmy') {
         try {
@@ -338,6 +343,11 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
           notes.push(`Lemmy: ${raw.length} matched, ${kept.length} kept [${raw.note || ''}]`);
         } catch (e) {
           notes.push(`Lemmy failed: ${e.message}`);
+        }
+        if (!allResults.some(r => r.platform === 'lemmy')) {
+          const disc = await getLauncherDiscovery('lemmy', parsed, searchString, countryList, timeRange, notes);
+          if (Array.isArray(disc)) allResults.push(...disc);
+          else if (disc && disc.error) errors.push(disc.error);
         }
         launcherLinks.lemmy = buildLauncherUrl('lemmy', searchString, null);
       } else if (platformId === 'bluesky') {
@@ -396,11 +406,13 @@ async function runSearchPass(platformList, parsed, searchString, countryList, ti
 
       if (platformId === 'threads') {
         try {
-          let light = await threadsLight.searchThreadsLight(lightQuery, { limit: 12 });
+          let light = [];
+          try { light = await threadsLight.searchThreadsLight(lightQuery, { limit: 12 }); }
+          catch (e) { notes.push(`Threads light viewer failed: ${e.message}`); }
           if (!light.length && scrapecreators.isConfigured() && process.env.THREADS_USE_SCRAPECREATORS !== 'false') {
             try {
               light = (await scrapecreators.threadsSearch(lightQuery)).slice(0, 12);
-              notes.push(`Threads: light viewer empty, ScrapeCreators returned ${light.length}`);
+              notes.push(`Threads: ScrapeCreators returned ${light.length}`);
             } catch (e) { notes.push(`Threads ScrapeCreators failed: ${e.message}`); }
           }
           const kept = light

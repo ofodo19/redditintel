@@ -37,10 +37,12 @@ const PLATFORMS = {
   mastodon: {
     name: 'Mastodon',
     mode: 'search+fetch',   // public hashtag timelines on several instances (+ optional token for full-text)
+    searchDomain: 'mastodon.social|mastodon.online|fosstodon.org|hachyderm.io|mstdn.social', // Google fallback only
   },
   lemmy: {
     name: 'Lemmy',
     mode: 'search+fetch',   // public post search on several instances
+    searchDomain: 'lemmy.world|lemmy.ml|sh.itjust.works|programming.dev|lemmy.ca', // Google fallback only
   },
   instagram: {
     name: 'Instagram',

@@ -62,42 +62,66 @@ function normalizeItem(x, host) {
 }
 
 async function searchInstance(host, q, words, sinceMinutes) {
-  const data = await apiGet(host, '/search', { q, type_: 'Posts', sort: 'New', limit: 30 });
+  const data = await apiGet(host, '/search', { q, type_: 'Posts', sort: 'New', listing_type: 'All', limit: 40 });
   const items = data.posts || (Array.isArray(data.results) ? data.results : []);
-  return items
+  const kept = items
     .map((x) => normalizeItem(x, host))
     .filter(Boolean)
     .filter((r) => sinceMinutes == null || r.minsAgo == null || r.minsAgo <= sinceMinutes)
     .filter((r) => matchesQuery(`${r.title} ${r.text}`, words));
+  kept.rawCount = items.length; // how many Lemmy returned before the time-window / relevance filters
+  return kept;
+}
+
+// Lemmy's search wants ALL words to appear, so a long query often finds nothing. Try the full
+// query first, then progressively shorter versions built from the longest words.
+function relaxedQueries(q, words) {
+  const longest = [...new Set(words)].sort((a, b) => b.length - a.length);
+  const out = [q];
+  if (longest.length > 3) out.push(longest.slice(0, 3).join(' '));
+  if (longest.length > 2) out.push(longest.slice(0, 2).join(' '));
+  if (longest.length > 1) out.push(longest[0]);
+  return unique(out);
 }
 
 async function searchLemmy(query, { limit = 30, sinceMinutes = null, instances } = {}) {
   const q = (query || '').trim();
   if (!q) return [];
-  const words = queryWords(q);
   const hosts = getInstances(instances);
-  const settled = await Promise.allSettled(hosts.map((h) => searchInstance(h, q, words, sinceMinutes)));
-  const seen = new Set();
-  const out = [];
-  const status = [];
-  settled.forEach((s, i) => {
-    if (s.status === 'fulfilled') {
-      status.push(`${hosts[i]} ${s.value.length}`);
-      for (const r of s.value) {
-        // federated copies of one post share the title + creator; keep the first
-        const key = `${r.title}|${r.author.handle}`;
-        if (seen.has(r.url) || seen.has(key)) continue;
-        seen.add(r.url); seen.add(key);
-        out.push(r);
+  const variants = relaxedQueries(q, queryWords(q));
+  let finalNote = '';
+  let lastOut = [];
+
+  for (let vi = 0; vi < variants.length; vi++) {
+    const variant = variants[vi];
+    const words = queryWords(variant);
+    const settled = await Promise.allSettled(hosts.map((h) => searchInstance(h, variant, words, sinceMinutes)));
+    const seen = new Set();
+    const out = [];
+    const status = [];
+    settled.forEach((s, i) => {
+      if (s.status === 'fulfilled') {
+        status.push(`${hosts[i]} ${s.value.length}/${s.value.rawCount}`);
+        for (const r of s.value) {
+          // federated copies of one post share the title + creator; keep the first
+          const key = `${r.title}|${r.author.handle}`;
+          if (seen.has(r.url) || seen.has(key)) continue;
+          seen.add(r.url); seen.add(key);
+          out.push(r);
+        }
+      } else {
+        status.push(`${hosts[i]} failed (${s.reason && s.reason.message})`);
       }
-    } else {
-      status.push(`${hosts[i]} failed (${s.reason && s.reason.message})`);
-    }
-  });
-  if (settled.every((s) => s.status === 'rejected')) throw new Error(`all instances failed: ${status.join('; ')}`);
-  out.sort((a, b) => (matchCount(`${b.title} ${b.text}`, words) - matchCount(`${a.title} ${a.text}`, words)) || ((a.minsAgo ?? 1e9) - (b.minsAgo ?? 1e9)));
-  const res = out.slice(0, limit);
-  res.note = status.join('; ');
+    });
+    if (settled.every((s) => s.status === 'rejected')) throw new Error(`all instances failed: ${status.join('; ')}`);
+    finalNote = `${status.join('; ')} (kept/found)`;
+    if (vi > 0) finalNote += `; no match for the full query, searched "${variant}" instead`;
+    out.sort((a, b) => (matchCount(`${b.title} ${b.text}`, words) - matchCount(`${a.title} ${a.text}`, words)) || ((a.minsAgo ?? 1e9) - (b.minsAgo ?? 1e9)));
+    lastOut = out;
+    if (out.length) break;
+  }
+  const res = lastOut.slice(0, limit);
+  res.note = finalNote;
   return res;
 }
 
